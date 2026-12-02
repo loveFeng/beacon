@@ -4,38 +4,33 @@ import { useState, useTransition } from 'react';
 import { useRouter } from 'next/navigation';
 import { useI18n } from '@/lib/i18n';
 import { actSetRouting } from './actions';
+import { encodeModelChoice, type ProviderModelEntry } from '@/lib/llm/provider-models';
 
-// 「按功能路由」那一栏的可操作版：每个功能一个下拉，选这个功能走哪条渠道。
+// 「按功能路由」那一栏的可操作版：每个功能一个下拉，可精确指定到某条渠道下的某个模型。
 
-export type RoutableProvider = { id: string; label: string; vendor: string; status: string };
+export type RoutableProvider = {
+  id: string;
+  label: string;
+  vendor: string;
+  status: string;
+  model: string;
+  models: ProviderModelEntry[];
+};
 
 export function FunctionRouting({
   fn,
   current,
   providers,
-  /** 只能用火山方舟的功能（图像 / 视频）：读侧只在 doubao 里挑，别的选了也不会被采纳 */
-  doubaoOnly,
 }: {
   fn: string;
   current: string;
   providers: RoutableProvider[];
-  doubaoOnly?: boolean;
 }) {
   const { lang } = useI18n();
   const isEn = lang === 'en';
   const router = useRouter();
   const [pending, start] = useTransition();
   const [err, setErr] = useState('');
-  // 图像/视频读侧原本只在 doubao 里挑；现在 image 放行 custom，video 放行 custom + gemini
-  // （自定义 OpenAI 兼容端点 / Gemini 3.x 也能理解视频，走 image_url 口径，见 videoPartForVendor）。
-  const options = doubaoOnly
-    ? providers.filter(
-        (p) =>
-          p.vendor === 'doubao' ||
-          (fn === 'image' && p.vendor === 'custom') ||
-          (fn === 'video' && (p.vendor === 'custom' || p.vendor === 'gemini')),
-      )
-    : providers;
 
   function set(value: string) {
     setErr('');
@@ -46,14 +41,10 @@ export function FunctionRouting({
     });
   }
 
-  if (options.length === 0) {
+  if (providers.length === 0) {
     return (
       <span className="small muted">
-        {doubaoOnly
-          ? fn === 'image'
-            ? (isEn ? 'Requires a "Volcengine Doubao" or custom OpenAI-compatible channel' : '需要一条「火山引擎 豆包」或「自定义 OpenAI 兼容端点」渠道')
-            : (isEn ? 'Requires a "Volcengine Doubao", custom, or Gemini channel' : '需要一条「火山引擎 豆包」/「自定义端点」/「Gemini」渠道')
-          : (isEn ? 'No channels available' : '还没有可选渠道')}
+        {isEn ? 'No channels available' : '还没有可选渠道'}
       </span>
     );
   }
@@ -62,18 +53,38 @@ export function FunctionRouting({
     <span className="row" style={{ gap: 6, alignItems: 'center' }}>
       <select
         className="select"
-        style={{ maxWidth: 190, fontSize: 12.5 }}
+        style={{ maxWidth: 260, fontSize: 12.5 }}
         value={current}
         disabled={pending}
         onChange={(e) => set(e.target.value)}
       >
         <option value="">{isEn ? 'Follow Default Channel' : '跟随默认渠道'}</option>
-        {options.map((p) => (
-          <option key={p.id} value={p.id}>
-            {p.label}
-            {p.status === 'failed' ? (isEn ? ' (Failed)' : '（连通失败）') : ''}
-          </option>
-        ))}
+        {providers.map((p) => {
+          const failedTag = p.status === 'failed' ? (isEn ? ' (Failed)' : '（连通失败）') : '';
+          if (p.models.length <= 1) {
+            return (
+              <option key={p.id} value={p.id}>
+                {p.label} · {p.models[0]?.id ?? p.model}
+                {failedTag}
+              </option>
+            );
+          }
+          return (
+            <optgroup key={p.id} label={`${p.label}${failedTag}`}>
+              <option value={p.id}>
+                {p.label}（{isEn ? 'Channel Default' : '渠道默认'}: {p.model}）
+              </option>
+              {p.models.map((m) => {
+                const val = encodeModelChoice(p.id, m.id);
+                return (
+                  <option key={val} value={val}>
+                    {p.label} · {m.label ? `${m.label} (${m.id})` : m.id}
+                  </option>
+                );
+              })}
+            </optgroup>
+          );
+        })}
       </select>
       {err && <span className="small" style={{ color: 'var(--red)' }}>{err}</span>}
     </span>

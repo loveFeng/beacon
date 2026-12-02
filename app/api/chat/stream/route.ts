@@ -105,7 +105,8 @@ export async function POST(req: Request) {
   // 硬走流式的结果是「一个字都不出来」还不报错。带图就整段返回，
   // 再包装成同一个 SSE 形状——前端那侧一行都不用改。
   if (images.length > 0) {
-    const r = await llmVision(s.tenantId, messages, { temperature: 0.5 });
+    const providerId = body.modelId && body.modelId !== 'auto' ? body.modelId : undefined;
+    const r = await llmVision(s.tenantId, messages, { temperature: 0.5, providerId });
     const text = r.ok
       ? r.text
       : r.reason === 'not_configured'

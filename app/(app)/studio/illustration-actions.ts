@@ -18,7 +18,11 @@ function designed(e: unknown): string | null {
 }
 
 /** 让 AI 从正文拆一组画面。**不出图**——先让用户看清要画什么，再决定花不花这笔钱。 */
-export async function actPlanIllustrationScenes(draftId: string, count: number): Promise<SceneResult> {
+export async function actPlanIllustrationScenes(
+  draftId: string,
+  count: number,
+  providerId?: string,
+): Promise<SceneResult> {
   try {
     const s = await getSession();
     requireRole(s, 'content.create');
@@ -35,6 +39,7 @@ export async function actPlanIllustrationScenes(draftId: string, count: number):
       content,
       count: Math.min(Math.max(1, count), MAX_ILLUSTRATIONS),
       platform: draft.platform,
+      providerId: providerId && providerId !== 'auto' ? providerId : undefined,
     });
     if (scenes.length === 0) {
       // planScenes 在 Mock 模型下会返回空——这里如实说，别让用户以为是正文的问题
@@ -60,6 +65,7 @@ export async function actRunIllustration(input: {
   specKey?: string;
   extra?: string;
   referenceAssetIds?: string[];
+  providerId?: string;
 }): Promise<IllustrationRunResult> {
   try {
     const s = await getSession();
@@ -78,6 +84,7 @@ export async function actRunIllustration(input: {
       scenes: input.scenes,
       extra: input.extra,
       referenceAssetIds: input.referenceAssetIds,
+      providerId: input.providerId && input.providerId !== 'auto' ? input.providerId : undefined,
     });
     if (!r.ok) return { ok: false, error: r.error };
     revalidatePath('/studio');

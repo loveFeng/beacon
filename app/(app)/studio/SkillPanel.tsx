@@ -13,6 +13,7 @@ import { parseAltTitles } from '@/lib/studio/alt-titles';
 import { actAdoptTitle } from './actions';
 import { actRunSkill, actSkillSaveVersion, actSkillSaveAsSibling, type RunSkillActionResult } from './actions';
 import { useI18n } from '@/lib/i18n';
+import type { SelectableModel } from '@/lib/llm/provider-models';
 
 // 技能中心（/skills）安装的技能在这里一键运行：正文 → 平台成品（微信排版/小红书图文…）。
 // 列表由服务端（page.tsx → listInstalledSkills）算好传入，本组件只管触发与展示。
@@ -145,6 +146,7 @@ export function SkillPanel({
   skills,
   draftPlatform,
   materials = [],
+  models = [],
 }: {
   draftId?: string;
   skills: SkillMeta[];
@@ -152,10 +154,12 @@ export function SkillPanel({
   draftPlatform?: string;
   /** 本账号素材库（参数卡里勾选「这篇要用哪几条」） */
   materials?: SkillMaterial[];
+  models?: SelectableModel[];
 }) {
   const { lang } = useI18n();
   const [pending, start] = useTransition();
   const [runningId, setRunningId] = useState('');
+  const [modelId, setModelId] = useState('auto');
   const [result, setResult] = useState<SkillOutput | null>(null);
   const [err, setErr] = useState('');
   const [copied, setCopied] = useState(false);
@@ -225,6 +229,8 @@ export function SkillPanel({
           extra,
           keywords: keywords.split(/[\s,，、]+/).filter(Boolean),
         },
+        undefined,
+        modelId && modelId !== 'auto' ? modelId : undefined,
       );
       setRunningId('');
       if (r.ok) {
@@ -321,6 +327,24 @@ export function SkillPanel({
 
   return (
     <div className="stack" style={{ gap: 12 }}>
+      {models.length > 0 && (
+        <div className="row wrap" style={{ gap: 8, alignItems: 'center' }}>
+          <span className="small muted">{lang === 'en' ? 'Model' : '运行模型'}</span>
+          <select
+            className="select"
+            style={{ maxWidth: 210, fontSize: 12 }}
+            value={modelId}
+            onChange={(e) => setModelId(e.target.value)}
+            disabled={pending}
+          >
+            {models.map((m) => (
+              <option key={m.id} value={m.id}>
+                {m.model ? `${m.label} · ${m.model}` : m.label}
+              </option>
+            ))}
+          </select>
+        </div>
+      )}
       <div className="row wrap" style={{ gap: 8 }}>
         {matched.map(renderSkillButton)}
         {matched.length === 0 && (

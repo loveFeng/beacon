@@ -463,6 +463,7 @@ export async function actCoachOptimize(
 export async function actRewrite(
   text: string,
   platform: string,
+  providerId?: string,
 ): Promise<{ rewritten: string; compliance: { hits: WordHit[]; riskLevel: string; platform: string }; mocked: boolean; degraded?: boolean } | { error: string }> {
   const body = text.trim();
   if (!body) return { error: '请先输入要改写的正文' };
@@ -501,7 +502,7 @@ export async function actRewrite(
         ].filter(Boolean).join('\n\n'),
       },
       { role: 'user', content: body },
-    ], { temperature: 0.7 });
+    ], { temperature: 0.7, providerId: providerId && providerId !== 'auto' ? providerId : undefined });
 
     const rewritten = res.mocked ? tidyDraft(res.text, platform) : (await finishDraft({ tenantId: s.tenantId, text: tidyDraft(res.text, platform), platform, persona, accountCtx })).text;
     const compliance = await checkText(rewritten, platform, s.tenantId);
@@ -521,7 +522,7 @@ export async function actRewrite(
 // 绝不做默认——替用户悄悄花两份配额，比 AI 味本身更糟。
 export async function actDraft(
   draftId: string | null,
-  opts?: { deep?: boolean; topicId?: string },
+  opts?: { deep?: boolean; topicId?: string; providerId?: string },
 ): Promise<{
   ok: boolean;
   draftId?: string;
@@ -552,6 +553,7 @@ export async function actDraft(
   const accountCtx = ctx.accountCtx;
   const selectionCtx = ctx.selectionCtx;
 
+  const providerId = opts?.providerId && opts.providerId !== 'auto' ? opts.providerId : undefined;
   try {
     let content = '';
     let stages: 1 | 2 = 1;
@@ -575,7 +577,7 @@ export async function actDraft(
           }),
         },
         { role: 'user', content: `选题：${topicTitle}\n差异化切入角：${topicAngle || '（自行确定）'}` },
-      ], { temperature: 0.5 }); // 想清楚说什么，温度低一点；表达那段才需要放开
+      ], { temperature: 0.5, providerId }); // 想清楚说什么，温度低一点；表达那段才需要放开
 
       const outline = cleanOutline(outlineRes.text);
       if (!outline) return { ok: false, error: '深度模式第一步（要点大纲）没返回内容，请重试' };
@@ -603,7 +605,7 @@ export async function actDraft(
             }),
           },
           { role: 'user', content: `${outline}\n\n本篇硬指标：${platformHardSpec(platform)}` },
-        ], { temperature: 0.85 });
+        ], { temperature: 0.85, providerId });
 
         content = tidyDraft(voiceRes.text, platform);
         stages = 2;
@@ -627,7 +629,7 @@ export async function actDraft(
     } else {
       // prompt 由 draft-core 拼（流式路由用同一个函数），这里只负责调用与记账口径
       const { messages, temperature } = buildDraftMessages(target, ctx);
-      const res = await llmComplete(s.tenantId, 'generation', messages, { temperature });
+      const res = await llmComplete(s.tenantId, 'generation', messages, { temperature, providerId });
       // 确定性清洗：提示词禁了模型照样会吐 markdown 小标题 / 加粗 / 字段标签（与流式路由同一道）
       content = tidyDraft(res.text, platform);
       mocked = !!res.mocked;
@@ -731,6 +733,7 @@ export async function actRunSkill(
   skillId: string,
   brief?: SkillBrief,
   cover?: CoverRunOptions,
+  providerId?: string,
 ): Promise<RunSkillActionResult> {
   const s = await getSession();
   requireRole(s, 'content.create'); // 技能运行走 LLM 网关产出内容
@@ -771,6 +774,7 @@ export async function actRunSkill(
     context: accountCtx.text,
     brief: buildSkillBriefBlock(brief, picked),
     cover,
+    providerId: providerId && providerId !== 'auto' ? providerId : undefined,
   });
   if (!r.ok) return r;
   return {
@@ -1192,7 +1196,7 @@ export type DeflavorResult =
     }
   | { error: string };
 
-export async function actDeflavor(text: string, platform: string): Promise<DeflavorResult> {
+export async function actDeflavor(text: string, platform: string, providerId?: string): Promise<DeflavorResult> {
   const body = text.trim();
   if (!body) return { error: '请先输入要处理的正文' };
   const s = await getSession();
@@ -1237,7 +1241,7 @@ export async function actDeflavor(text: string, platform: string): Promise<Defla
         ].filter(Boolean).join('\n\n'),
       },
       { role: 'user', content: body },
-    ], { temperature: 0.7 });
+    ], { temperature: 0.7, providerId: providerId && providerId !== 'auto' ? providerId : undefined });
 
     const rewritten = res.text.trim();
     if (!rewritten) return { error: '模型没有返回内容，请重试' };
@@ -1276,7 +1280,7 @@ export type TitleMatrixResult =
     }
   | { ok: false; error: string };
 
-export async function actTitleMatrix(draftId: string): Promise<TitleMatrixResult> {
+export async function actTitleMatrix(draftId: string, providerId?: string): Promise<TitleMatrixResult> {
   const s = await getSession();
   requireRole(s, 'content.create'); // 走 LLM，属内容产出
   const draft = await prisma.draft.findFirst({
@@ -1313,7 +1317,7 @@ export async function actTitleMatrix(draftId: string): Promise<TitleMatrixResult
           }),
         },
       ],
-      { temperature: 0.9, json: true },
+      { temperature: 0.9, json: true, providerId: providerId && providerId !== 'auto' ? providerId : undefined },
     );
 
     const parsed = parseTitleMatrix(res.text);

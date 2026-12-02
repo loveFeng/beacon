@@ -52,6 +52,8 @@ export type IllustrationInput = {
   extra?: string;
   /** 参考图（保持人物/产品一致），与封面同一批额度口径 */
   referenceAssetIds?: string[];
+  /** 可选指定渠道/模型（providerId 或 providerId::modelId） */
+  providerId?: string;
   onProgress?: (step: 'plan' | 'image' | 'tag', message: string) => void;
 };
 
@@ -72,7 +74,7 @@ export type IllustrationResult =
 /** 组图的画面清单：把正文拆成 n 个可画的画面。拆不出来就如实返回空，不硬编。 */
 export async function planScenes(
   tenantId: string,
-  input: { title: string; content: string; count: number; platform: string },
+  input: { title: string; content: string; count: number; platform: string; providerId?: string },
 ): Promise<IllustrationScene[]> {
   const count = Math.min(Math.max(1, input.count), MAX_ILLUSTRATIONS);
   const body = input.content.slice(0, 3000);
@@ -95,7 +97,7 @@ export async function planScenes(
       },
       { role: 'user', content: `标题：${input.title}\n\n正文：\n${body}` },
     ],
-    { temperature: 0.6, json: true },
+    { temperature: 0.6, json: true, providerId: input.providerId },
   );
 
   // Mock 模型给的是示例文案，拿它去烧真实出图的钱是纯浪费——如实返回空，
@@ -162,11 +164,15 @@ export async function runIllustration(input: IllustrationInput): Promise<Illustr
   for (const [i, s] of scenes.entries()) {
     input.onProgress?.('image', `正在生成第 ${i + 1}/${scenes.length} 张配图…`);
     const prompt = buildPrompt(s.scene, style.name, style.hint ?? '', input.extra);
-    const img = await llmImage(input.tenantId, {
-      prompt,
-      size: spec.size,
-      referenceImages: referenceImages.length ? referenceImages : undefined,
-    });
+    const img = await llmImage(
+      input.tenantId,
+      {
+        prompt,
+        size: spec.size,
+        referenceImages: referenceImages.length ? referenceImages : undefined,
+      },
+      { providerId: input.providerId },
+    );
     if (!img.ok) {
       firstFailure ??= { reason: img.reason, error: img.error };
       // 配额/没配渠道：后面几张结果一样，别再多等

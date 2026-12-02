@@ -20,10 +20,12 @@ import { can as editionCan } from '@/lib/edition';
 import { getChatgptChannel, chatgptChannelView, CHATGPT_VENDOR } from '@/lib/llm/chatgpt/channel';
 import { codexCliAvailable } from '@/lib/llm/chatgpt/auth';
 import { ChatgptSubscriptionCard } from '../ChatgptSubscriptionCard';
+import { parseModelChoice, parseProviderModels } from '@/lib/llm/provider-models';
 
 export const dynamic = 'force-dynamic';
 
 const VENDOR_LABEL: Record<string, { zh: string; en: string }> = {
+  magpie: { zh: 'Magpie', en: 'Magpie' },
   deepseek: { zh: 'DeepSeek', en: 'DeepSeek' },
   qwen: { zh: '通义千问', en: 'Tongyi Qwen' },
   kimi: { zh: 'Kimi', en: 'Kimi' },
@@ -108,18 +110,37 @@ export default async function KeysPage() {
   const totalBotCount = botIntegrations.length;
   const activeBotCount = botIntegrations.filter((b) => b.enabled).length;
 
-  // 「连通正常」只数真的通过对话测试的：图像/视频渠道没做过实调用，算进来就是虚报
-  const okCount = providers.filter((p) => p.status === 'ok' && !looksNonChatModel(p.model)).length;
-  const arkCount = providers.filter((p) => p.vendor === 'doubao').length;
+  // 「连通正常」只数真的通过对话测试的：只有非对话模型且没测过对话的排除
+  const okCount = providers.filter((p) => {
+    if (p.status !== 'ok') return false;
+    const all = parseProviderModels(p.models, p.model);
+    return all.some((m) => !looksNonChatModel(m.id));
+  }).length;
+  const imageReadyCount = providers.filter((p) => {
+    if (p.status === 'failed') return false;
+    if (p.vendor === 'doubao') return true;
+    const routing = parseJson<Record<string, string>>(p.routing, {});
+    if (parseModelChoice(routing.image).providerId === p.id) return true;
+    return parseProviderModels(p.models, p.model).some((m) => m.kind === 'image');
+  }).length;
 
   const routedProviderId = (fn: LlmFunction): string => {
     for (const p of providers) {
       const routing = parseJson<Record<string, string>>(p.routing, {});
-      if (routing[fn] === p.id) return p.id;
+      const val = routing[fn];
+      if (!val) continue;
+      if (parseModelChoice(val).providerId === p.id) return val;
     }
     return '';
   };
-  const routableProviders = providers.map((p) => ({ id: p.id, label: p.label, vendor: p.vendor, status: p.status }));
+  const routableProviders = providers.map((p) => ({
+    id: p.id,
+    label: p.label,
+    vendor: p.vendor,
+    status: p.status,
+    model: p.model,
+    models: parseProviderModels(p.models, p.model),
+  }));
 
   return (
     <>
@@ -131,7 +152,11 @@ export default async function KeysPage() {
 
       <div className="grid-stats">
         <Stat label={isEn ? 'Model Channels' : '模型渠道'} value={providers.length} foot={isEn ? `${okCount} operational` : `${okCount} 条连通正常`} />
-        <Stat label={isEn ? 'Image Gen' : '生图能力'} value={arkCount > 0 ? (isEn ? 'Ready' : '已就绪') : (isEn ? 'Unconfigured' : '未配')} foot={arkCount > 0 ? (isEn ? 'Reusing Volcengine Ark Key' : '复用你的方舟 Key') : (isEn ? 'Requires Volcengine Ark channel' : '需要一条火山方舟渠道')} />
+        <Stat
+          label={isEn ? 'Image Gen' : '生图能力'}
+          value={imageReadyCount > 0 ? (isEn ? 'Ready' : '已就绪') : (isEn ? 'Unconfigured' : '未配')}
+          foot={imageReadyCount > 0 ? (isEn ? `${imageReadyCount} channel(s) ready` : `${imageReadyCount} 条渠道可用`) : (isEn ? 'Configure or select an image model' : '可添加 Magpie / 豆包 / 生图模型')}
+        />
         <Stat
           label={isEn ? 'Publishing Channels' : '发布通道'}
           value={[wxCred && (isEn ? 'WeChat OA' : '公众号'), wbCred && (isEn ? 'Weibo' : '微博')].filter(Boolean).join(' · ') || (isEn ? 'Unconfigured' : '未配')}
@@ -160,10 +185,9 @@ export default async function KeysPage() {
         ) : (
           <div className="stack" style={{ gap: 12, marginBottom: 18 }}>
             {providers.map((p) => {
-              // 图像/视频模型的 status='ok' 只表示「没有理由判它坏」——连通性测试对它们
-              // 走的是「不判 failed」那条路，并没有真的验通。如实标成「出图时验证」，
-              // 不然一个连不上的端点也会显示「连通正常」。
-              const nonChat = looksNonChatModel(p.model);
+              const entries = parseProviderModels(p.models, p.model);
+              const hasChatModel = entries.some((m) => !looksNonChatModel(m.id));
+              const nonChat = !hasChatModel && looksNonChatModel(p.model);
               const st = p.status === 'ok' && nonChat
                 ? { dot: 'dot-amber', text: isEn ? 'Verified upon gen' : '出图时验证' }
                 : {
@@ -180,9 +204,6 @@ export default async function KeysPage() {
                     <div className="row wrap" style={{ gap: 10, alignItems: 'center' }}>
                       <b>{p.label}</b>
                       <span className="badge badge-gray">{vendorName}</span>
-                      {p.region === 'overseas'
-                        ? <span className="badge badge-amber">{isEn ? 'Overseas · Enterprise Only' : '海外·限企业版'}</span>
-                        : <span className="badge badge-green">{isEn ? 'China ICP Registered' : '国内已备案'}</span>}
                       {p.isDefault && <span className="badge badge-brand">{isEn ? 'Default' : '默认'}</span>}
                       <span className="row" style={{ gap: 5, alignItems: 'center' }}>
                         <span className={`dot ${st.dot}`} />
@@ -190,12 +211,34 @@ export default async function KeysPage() {
                       </span>
                     </div>
                   </div>
-                  <div className="wrap small muted mono" style={{ gap: 14, margin: '8px 0 10px' }}>
-                    <span>{isEn ? 'Model' : '模型'} {p.model}</span>
+                  <div className="wrap small muted mono" style={{ gap: 14, margin: '8px 0 6px' }}>
+                    <span>{isEn ? 'Default Model' : '默认模型'} {p.model}</span>
                     <span>Key {masked}</span>
                     <span>{p.baseUrl}</span>
                   </div>
-                  <ProviderRow id={p.id} isDefault={p.isDefault} />
+                  {entries.length > 0 && (
+                    <div className="row wrap" style={{ gap: 6, marginBottom: 10 }}>
+                      {entries.map((m) => (
+                        <span
+                          key={m.id}
+                          className={`badge ${m.id === p.model ? 'badge-brand' : 'badge-gray'}`}
+                          style={{ fontSize: 11 }}
+                        >
+                          <span className="mono">{m.label ? `${m.label} (${m.id})` : m.id}</span>
+                          {m.kind && m.kind !== 'chat' ? ` · ${m.kind}` : ''}
+                        </span>
+                      ))}
+                    </div>
+                  )}
+                  <ProviderRow
+                    id={p.id}
+                    label={p.label}
+                    vendor={p.vendor}
+                    baseUrl={p.baseUrl}
+                    model={p.model}
+                    models={entries}
+                    isDefault={p.isDefault}
+                  />
                 </div>
               );
             })}
@@ -204,13 +247,13 @@ export default async function KeysPage() {
 
         <div className="divider" />
         <div className="card-title" style={{ margin: '4px 0 12px' }}>
-          {isEn ? 'Add Channel' : '添加渠道'} <span className="card-sub">{isEn ? 'Select from whitelisted providers' : '从白名单供应商选择'}</span>
+          {isEn ? 'Add Channel' : '添加渠道'} <span className="card-sub">{isEn ? 'One endpoint + one Key can bind multiple models (supports Magpie / OpenAI-compatible)' : '一个链接 + 一把 Key 关联多个模型（支持 Magpie 与任意 OpenAI 兼容接口）'}</span>
         </div>
         <ProviderForm />
 
         <div className="divider" style={{ margin: '18px 0 12px' }} />
         <div className="card-title" style={{ marginBottom: 6 }}>
-          {isEn ? 'Function Routing' : '按功能路由'} <span className="card-sub">{isEn ? 'Use cheaper models for scoring, stronger models for drafting; unassigned defaults to primary' : '打分用便宜的，写稿用好的；未指定的走默认渠道'}</span>
+          {isEn ? 'Function Routing' : '按功能路由'} <span className="card-sub">{isEn ? 'Assign any channel or specific model to each capability' : '可按功能精确指定某个渠道下的某个模型；未指定的走默认渠道'}</span>
         </div>
         <div className="stack" style={{ gap: 8 }}>
           {LLM_FUNCTIONS.map((fn) => {
@@ -230,7 +273,6 @@ export default async function KeysPage() {
                     fn={fn}
                     current={routedProviderId(fn)}
                     providers={routableProviders}
-                    doubaoOnly={fn === 'image' || fn === 'video'}
                   />
                 ) : (
                   <span className="small mono">{isEn ? 'Follows generation' : '跟随生成'}</span>
@@ -291,51 +333,6 @@ export default async function KeysPage() {
             </>
           )}
         </p>
-      </Card>
-
-      <Card title={isEn ? 'Compliance Boundaries' : '合规边界'} sub={isEn ? 'BYOK does not mean no compliance oversight' : '用自己的 Key，不等于平台不管合规'}>
-        <div className="stack" style={{ gap: 10 }}>
-          <div className="row" style={{ gap: 8, alignItems: 'flex-start' }}>
-            <Icon.shield size={16} className="" />
-            <span className="small">
-              {isEn ? (
-                <><b>Publicly published content defaults to registered domestic models.</b> Beacon remains the service provider responsible for public-facing AI content within mainland China, regardless of key ownership.</>
-              ) : (
-                <><b>国内公开发布的内容，默认用已备案模型。</b>面向境内公众提供 AI 生成服务的责任方始终是烽火台，不因 Key 是谁的而改变。</>
-              )}
-            </span>
-          </div>
-          <div className="row" style={{ gap: 8, alignItems: 'flex-start' }}>
-            <Icon.x size={16} className="" />
-            <span className="small">
-              {isEn ? (
-                <><b>Overseas models are restricted to enterprise outbound/global content.</b> Cross-border data flows require prior compliance review and data sanitization. Key validity and vendor TOS compliance are your responsibility.</>
-              ) : (
-                <><b>海外模型只开放给企业版的出海内容场景。</b>数据出境前需先完成合规审查与脱敏；Key 是否有效、供应商条款怎么约定，由你自己负责。</>
-              )}
-            </span>
-          </div>
-          <div className="row" style={{ gap: 8, alignItems: 'flex-start' }}>
-            <Icon.check size={16} className="" />
-            <span className="small">
-              {isEn ? (
-                <><b>Content always undergoes compliance checks before leaving the platform.</b> Redline vocabulary filters + secondary AI review + AIGC watermarking + audit logging are enforced platform-side. BYOK changes who pays the LLM bill, not who is accountable for outbound content.</>
-              ) : (
-                <><b>内容离开平台前，永远先过合规检测。</b>红线词库 + AI 二次复核 + AIGC 标识 + 日志留存都在平台侧执行；自备 Key 只改变谁付模型的钱，不改变谁对发出去的内容负责。</>
-              )}
-            </span>
-          </div>
-          <div className="alert-gradient-amber" style={{ padding: '10px 14px', marginTop: 4 }}>
-            <div className="row" style={{ gap: 8, alignItems: 'center' }}>
-              <span className="row" style={{ color: 'var(--amber)', flexShrink: 0 }}>
-                <Icon.shield size={16} />
-              </span>
-              <span className="small" style={{ opacity: 0.9 }}>
-                {isEn ? 'Arbitrary proxy / relay endpoints for overseas models are not supported — unqualified API proxies are blocked at the product level.' : '不支持自由填写任意中转地址接境外模型——那属于无资质 API 中转，产品层面不开放。'}
-              </span>
-            </div>
-          </div>
-        </div>
       </Card>
     </>
   );

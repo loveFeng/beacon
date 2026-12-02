@@ -5,6 +5,7 @@ import { useRouter } from 'next/navigation';
 import { Card } from '@/components/ui';
 import { Icon } from '@/components/icons';
 import { useI18n } from '@/lib/i18n';
+import type { SelectableModel } from '@/lib/llm/provider-models';
 
 // 视频拆解入口：选一个本地视频（或贴一条能直接播放的直链）→ 拆出钩子、节奏时间线、爆点。
 //
@@ -17,7 +18,13 @@ const MAX_MB = 50;
 
 type Phase = { kind: 'idle' } | { kind: 'running'; hint: string; secs: number } | { kind: 'error'; msg: string };
 
-export function VideoAnalyzeCard({ hasArkChannel }: { hasArkChannel: boolean }) {
+export function VideoAnalyzeCard({
+  hasArkChannel,
+  models = [],
+}: {
+  hasArkChannel: boolean;
+  models?: SelectableModel[];
+}) {
   const router = useRouter();
   const { lang } = useI18n();
   const isEn = lang === 'en';
@@ -27,9 +34,11 @@ export function VideoAnalyzeCard({ hasArkChannel }: { hasArkChannel: boolean }) 
   const [selectedFile, setSelectedFile] = useState<{ name: string; size: number } | null>(null);
   const [url, setUrl] = useState('');
   const [note, setNote] = useState('');
+  const [modelId, setModelId] = useState<string>('auto');
   const [phase, setPhase] = useState<Phase>({ kind: 'idle' });
   const [showTips, setShowTips] = useState(false);
   const running = phase.kind === 'running';
+  const canAnalyze = hasArkChannel || models.some((m) => m.id !== 'auto');
 
   async function run(body: FormData | string) {
     setPhase({ kind: 'running', hint: isEn ? 'Submitting…' : '正在提交…', secs: 0 });
@@ -113,12 +122,20 @@ export function VideoAnalyzeCard({ hasArkChannel }: { hasArkChannel: boolean }) 
     fd.set('file', f);
     fd.set('mode', mode);
     if (note) fd.set('note', note);
+    if (modelId && modelId !== 'auto') fd.set('providerId', modelId);
     void run(fd);
   }
 
   function submitUrl() {
     if (!url.trim()) return setPhase({ kind: 'error', msg: isEn ? 'Please enter a valid direct video URL' : '请先输入有效的视频直链 URL' });
-    void run(JSON.stringify({ url: url.trim(), mode, note: note || undefined }));
+    void run(
+      JSON.stringify({
+        url: url.trim(),
+        mode,
+        note: note || undefined,
+        providerId: modelId && modelId !== 'auto' ? modelId : undefined,
+      }),
+    );
   }
 
   return (
@@ -133,7 +150,7 @@ export function VideoAnalyzeCard({ hasArkChannel }: { hasArkChannel: boolean }) 
       style={{ marginBottom: 16 }}
     >
       {/* 校验通道提醒 */}
-      {!hasArkChannel && (
+      {!canAnalyze && (
         <div className="alert-gradient-amber small" style={{ padding: '12px 16px', marginBottom: 14, borderRadius: 8 }}>
           <div className="row-between wrap" style={{ gap: 8 }}>
             <div className="row" style={{ gap: 8, alignItems: 'center' }}>
@@ -141,11 +158,11 @@ export function VideoAnalyzeCard({ hasArkChannel }: { hasArkChannel: boolean }) 
               <span>
                 {isEn ? (
                   <>
-                    Video analysis requires your own <b>Volcengine Ark API Key</b> (vision inference is resource-intensive and not prepaid by the platform).
+                    No video-capable channel configured yet. Add an API Key / endpoint in <b>Keys & Access</b> (e.g. Doubao, Gemini, or Magpie / OpenAI-compatible).
                   </>
                 ) : (
                   <>
-                    视频拆解需使用<b>你自己配置的火山方舟 API Key</b>（画面推理消耗较大，平台不统一垫付）。
+                    尚未配置可用的视频拆解渠道，请先到<b>接入与密钥</b>添加 API Key（如火山方舟、Gemini、Magpie 或任意兼容接口）。
                   </>
                 )}
               </span>
@@ -154,43 +171,53 @@ export function VideoAnalyzeCard({ hasArkChannel }: { hasArkChannel: boolean }) 
               {isEn ? 'Configure Channel →' : '去配渠道 →'}
             </a>
           </div>
-          <div style={{ marginTop: 8, fontSize: '0.85rem', lineHeight: 1.6 }} className="muted">
-            {isEn ? (
-              <>
-                Go to <a href="/settings/keys">Keys & Access</a> to add "Volcengine Doubao" channel. Recommended model name <code className="mono">doubao-seed-evolving</code>, and activate the endpoint in your Ark console.
-              </>
-            ) : (
-              <>
-                到 <a href="/settings/keys">接入与密钥</a> 添加「火山引擎 豆包」渠道。推荐模型名填{' '}
-                <code className="mono">doubao-seed-evolving</code>，并在方舟控制台开通接入点。
-              </>
-            )}
-          </div>
         </div>
       )}
 
       {/* 拆解目标模式 Segmented Control */}
       <div className="stack" style={{ gap: 14 }}>
-        <div className="row wrap" style={{ gap: 10, alignItems: 'center' }}>
-          <span className="small muted" style={{ fontWeight: 600 }}>{isEn ? 'Analysis Target:' : '拆解目标：'}</span>
-          <div className="row" style={{ gap: 6, background: 'var(--surface-2)', padding: 3, borderRadius: 8, border: '1px solid var(--border)' }}>
-            <button
-              className={`btn btn-sm ${mode === 'rival' ? 'btn-primary' : 'btn-ghost'}`}
-              style={{ border: 'none', borderRadius: 6 }}
-              onClick={() => setMode('rival')}
-              disabled={running}
-            >
-              {isEn ? '🎯 Peer Post (Dissect tactics / viral logic)' : '🎯 别人的作品（拆解解法 / 爆款逻辑）'}
-            </button>
-            <button
-              className={`btn btn-sm ${mode === 'self' ? 'btn-primary' : 'btn-ghost'}`}
-              style={{ border: 'none', borderRadius: 6 }}
-              onClick={() => setMode('self')}
-              disabled={running}
-            >
-              {isEn ? '🛠️ My Own Post (Diagnosis & review / find improvements)' : '🛠️ 我自己的作品（诊断复盘 / 找改进点）'}
-            </button>
+        <div className="row-between wrap" style={{ gap: 10, alignItems: 'center' }}>
+          <div className="row wrap" style={{ gap: 10, alignItems: 'center' }}>
+            <span className="small muted" style={{ fontWeight: 600 }}>{isEn ? 'Analysis Target:' : '拆解目标：'}</span>
+            <div className="row" style={{ gap: 6, background: 'var(--surface-2)', padding: 3, borderRadius: 8, border: '1px solid var(--border)' }}>
+              <button
+                className={`btn btn-sm ${mode === 'rival' ? 'btn-primary' : 'btn-ghost'}`}
+                style={{ border: 'none', borderRadius: 6 }}
+                onClick={() => setMode('rival')}
+                disabled={running}
+              >
+                {isEn ? '🎯 Peer Post (Dissect tactics / viral logic)' : '🎯 别人的作品（拆解解法 / 爆款逻辑）'}
+              </button>
+              <button
+                className={`btn btn-sm ${mode === 'self' ? 'btn-primary' : 'btn-ghost'}`}
+                style={{ border: 'none', borderRadius: 6 }}
+                onClick={() => setMode('self')}
+                disabled={running}
+              >
+                {isEn ? '🛠️ My Own Post (Diagnosis & review / find improvements)' : '🛠️ 我自己的作品（诊断复盘 / 找改进点）'}
+              </button>
+            </div>
           </div>
+
+          {models.length > 0 && (
+            <div className="row" style={{ gap: 6, alignItems: 'center' }}>
+              <span className="small muted">{isEn ? 'Model:' : '拆解模型：'}</span>
+              <select
+                className="select input"
+                style={{ minWidth: 180, fontSize: 12 }}
+                value={modelId}
+                onChange={(e) => setModelId(e.target.value)}
+                disabled={running}
+              >
+                {models.map((m) => (
+                  <option key={m.id} value={m.id}>
+                    {m.model ? `${m.label} · ${m.model}` : m.label}
+                    {m.modelKind === 'video' ? (isEn ? ' [Video]' : ' [视频]') : ''}
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
         </div>
 
         {/* 输入方式 Tab 分段切换 */}
@@ -296,7 +323,7 @@ export function VideoAnalyzeCard({ hasArkChannel }: { hasArkChannel: boolean }) 
                 <button
                   className="btn btn-primary"
                   onClick={submitFile}
-                  disabled={running || !selectedFile || !hasArkChannel}
+                  disabled={running || !selectedFile || !canAnalyze}
                 >
                   <Icon.sparkles size={16} />
                   {isEn ? 'Start Video Analysis' : '开始分析视频'}
@@ -320,7 +347,7 @@ export function VideoAnalyzeCard({ hasArkChannel }: { hasArkChannel: boolean }) 
                 <button
                   className="btn btn-primary"
                   onClick={submitUrl}
-                  disabled={running || !url.trim() || !hasArkChannel}
+                  disabled={running || !url.trim() || !canAnalyze}
                 >
                   <Icon.sparkles size={16} />
                   {isEn ? 'Analyze Direct URL' : '解析直链'}

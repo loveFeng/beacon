@@ -16,6 +16,7 @@ import {
 } from './actions';
 import { actSaveLibraryAsset, actDeleteAsset } from '../studio/cover-actions';
 import { useI18n } from '@/lib/i18n';
+import type { SelectableModel } from '@/lib/llm/provider-models';
 
 export type LibraryAsset = { id: string; url: string; kind: string; label: string | null };
 export type Option = { key: string; label: string; hint?: string };
@@ -35,6 +36,7 @@ export function ImageStudio({
   quota,
   retentionDays,
   canWrite,
+  models = [],
 }: {
   styles: Option[];
   specs: Option[];
@@ -43,6 +45,7 @@ export function ImageStudio({
   quota: { configured: boolean; remaining: number; cap: number; source: 'platform' | 'byok' | null };
   retentionDays: number;
   canWrite: boolean;
+  models?: SelectableModel[];
 }) {
   const { lang } = useI18n();
   const isEn = lang === 'en';
@@ -52,6 +55,7 @@ export function ImageStudio({
   );
   const [styleKey, setStyleKey] = useState(styles[0]?.key ?? '');
   const [specKey, setSpecKey] = useState(specs[0]?.key ?? '');
+  const [modelId, setModelId] = useState<string>('auto');
   const [extra, setExtra] = useState('');
   const [refs, setRefs] = useState<string[]>([]);
   const [images, setImages] = useState<{ id?: string; url: string; scene: string; aigcEmbedded: boolean }[]>([]);
@@ -81,6 +85,7 @@ export function ImageStudio({
         specKey,
         extra,
         referenceAssetIds: refs,
+        providerId: modelId && modelId !== 'auto' ? modelId : undefined,
       });
       if (!r.ok) {
         setErr(r.error ?? (isEn ? 'Image generation failed' : '出图失败'));
@@ -123,16 +128,32 @@ export function ImageStudio({
           </p>
         </div>
 
-        {!quota.configured && (
+        {!quota.configured && modelId === 'auto' && (
           <div style={{ padding: '9px 12px', background: 'var(--amber-soft)', borderRadius: 8, fontSize: 12, color: 'var(--amber)', display: 'flex', alignItems: 'center', gap: 6 }}>
             <span>⚠️</span>
             <span>
-              {isEn ? 'Image channel not configured' : '尚未配置生图渠道'}
+              {models.some((m) => m.kind === 'byok')
+                ? (isEn ? 'No default image route; select a model below or' : '未设默认生图路由，可在下方直接选模型，或')
+                : (isEn ? 'Image channel not configured' : '尚未配置生图渠道')}
               {' · '}
               <Link href="/settings/keys" style={{ textDecoration: 'underline', fontWeight: 600 }}>
                 {isEn ? 'Configure' : '去配置'}
               </Link>
             </span>
+          </div>
+        )}
+
+        {models.length > 0 && (
+          <div className="field">
+            <label>{isEn ? 'Model' : '出图模型'}</label>
+            <select className="select input" value={modelId} onChange={(e) => setModelId(e.target.value)}>
+              {models.map((m) => (
+                <option key={m.id} value={m.id}>
+                  {m.model ? `${m.label} · ${m.model}` : m.label}
+                  {m.modelKind === 'image' ? (isEn ? ' [Image]' : ' [生图]') : ''}
+                </option>
+              ))}
+            </select>
           </div>
         )}
 

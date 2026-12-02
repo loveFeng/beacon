@@ -1271,14 +1271,13 @@ model ModelProvider {
   id        String   @id @default(cuid())
   tenantId  String
   label     String
-  // 白名单七家，**没有 custom**：端点由平台锁定，不开放自定义（PRD §6 F12-1 / §10.5 L3）。
-  // 唯一事实来源是 lib/constants.ts:LLM_VENDORS，入库存的是预置 baseUrl 而非用户提交值。
-  vendor    String // deepseek | qwen | kimi | glm | openai | claude | gemini
+  vendor    String // deepseek | qwen | kimi | glm | openai | claude | gemini | magpie | custom | ...
   baseUrl   String
   apiKeyEnc String // 加密存储（开发态用可逆脱敏占位）
   model     String
-  region    String   @default("cn") // cn(已备案) | overseas
-  // 按功能路由：JSON {scoring, generation, advisor, compliance, chat}
+  models    String   @default("[]") // JSON ProviderModelEntry[]: 同一个链接+Key 下关联的多个模型
+  region    String   @default("cn") // cn | overseas
+  // 按功能路由：JSON {scoring, generation, advisor, compliance, chat, diagnosis, video, image, agent}，值为 providerId 或 providerId::model
   routing   String   @default("{}")
   isDefault Boolean  @default(false)
   status    String   @default("untested") // untested | ok | failed

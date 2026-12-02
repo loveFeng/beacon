@@ -79,6 +79,8 @@ export type VideoAnalyzeParams = {
   note?: string;
   /** 抽帧频率，长视频调低省 token */
   fps?: number;
+  /** 可选指定渠道/模型（providerId 或 providerId::modelId） */
+  providerId?: string;
 };
 
 export type VideoAnalyzeResult =
@@ -447,23 +449,25 @@ async function runChannel(
   facts: string,
   params: VideoAnalyzeParams,
 ): Promise<{ ok: true; text: string; model: string } | { ok: false; error: string }> {
+  const providerId = params.providerId && params.providerId !== 'auto' ? params.providerId : undefined;
   if (channel === 'video') {
     return llmVideo(
       tenantId,
       { system, source: params.source!, fps: params.fps, facts },
-      { json: true, temperature: 0.3 },
+      { json: true, temperature: 0.3, providerId },
     );
   }
   if (channel === 'cover') {
     return llmVision(
       tenantId,
       [system, { role: 'user', content: [{ type: 'image_url', image_url: { url: params.coverDataUri! } }, { type: 'text', text: facts }] }],
-      { json: true, temperature: 0.3 },
+      { json: true, temperature: 0.3, providerId },
     );
   }
   const res = await llmComplete(tenantId, 'generation', [system, { role: 'user', content: facts }], {
     json: true,
     temperature: 0.3,
+    providerId,
   });
   if (res.mocked || res.degraded) {
     return { ok: false, error: 'AI 服务当前不可用，这次没有生成真实拆解（不给你存示例内容）。稍后再试。' };

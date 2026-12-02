@@ -19,7 +19,7 @@ import { finishDraft } from '@/lib/studio/humanize-pass';
 // 硬做流式只会让用户看着一份大纲以为是成稿。深度模式仍走 actDraft。
 export const runtime = 'nodejs';
 
-type Body = { draftId?: string | null; topicId?: string };
+type Body = { draftId?: string | null; topicId?: string; providerId?: string };
 
 export async function POST(req: Request) {
   const s = await getSessionOrNull();
@@ -27,6 +27,7 @@ export async function POST(req: Request) {
   if (!can(s.role, 'content.create')) return json({ error: '当前角色没有创作权限' }, 403);
 
   const body = (await req.json().catch(() => ({}))) as Body;
+  const providerId = body.providerId && body.providerId !== 'auto' ? body.providerId : undefined;
 
   const resolved = await resolveDraftTarget({
     accountId: s.accountId,
@@ -40,7 +41,7 @@ export async function POST(req: Request) {
 
   let upstream: ReadableStream<string>;
   try {
-    upstream = await llmCompleteStream(s.tenantId, 'generation', messages, { temperature });
+    upstream = await llmCompleteStream(s.tenantId, 'generation', messages, { temperature, providerId });
   } catch (e) {
     // 配额/权限这类「设计内拒绝」要带原文回去（前端红字展示自救指引），不是 500
     const msg = (e as Error).message;

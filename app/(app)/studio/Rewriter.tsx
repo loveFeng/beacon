@@ -15,6 +15,7 @@ import { actRewrite, actSaveHumanVersion, actCoachDiagnose, actCoachOptimize, ac
 import { applyLinePrefix as applyLinePrefixAt, wrapSelection as wrapSelectionAt, type EditResult } from './md-lite-edit';
 import { ExportMenu } from './ExportMenu';
 import { useI18n } from '@/lib/i18n';
+import type { SelectableModel } from '@/lib/llm/provider-models';
 
 type Hit = { word: string; tier: string; action: string; start: number; end: number; suggestion?: string; platform?: string };
 type RewriteResult = {
@@ -75,12 +76,14 @@ export function Rewriter({
   draftTitle,
   initialPlatform,
   versionSeq = 1,
+  models = [],
 }: {
   draftId?: string;
   initialText?: string;
   draftTitle?: string;
   initialPlatform?: string;
   versionSeq?: number;
+  models?: SelectableModel[];
 }) {
   const { lang } = useI18n();
   const isEn = lang === 'en';
@@ -88,6 +91,7 @@ export function Rewriter({
   const [platform, setPlatform] = useState(
     initialPlatform && PLATFORM_LIST.some((p) => p.key === initialPlatform) ? initialPlatform : (PLATFORM_LIST[0].key as string),
   );
+  const [modelId, setModelId] = useState('auto');
   const [result, setResult] = useState<RewriteResult | null>(null);
   const [err, setErr] = useState('');
   const [pending, start] = useTransition();
@@ -251,7 +255,7 @@ export function Rewriter({
     setErr('');
     setSaved('');
     start(async () => {
-      const r = await actRewrite(text, platform);
+      const r = await actRewrite(text, platform, modelId && modelId !== 'auto' ? modelId : undefined);
       if ('error' in r) {
         setErr(r.error);
         setResult(null);
@@ -290,7 +294,7 @@ export function Rewriter({
     setErr('');
     setSaved('');
     start(async () => {
-      const r = await actDeflavor(text, platform);
+      const r = await actDeflavor(text, platform, modelId && modelId !== 'auto' ? modelId : undefined);
       if ('error' in r) {
         setErr(r.error);
         return;
@@ -938,6 +942,22 @@ export function Rewriter({
       </div>
 
       <div className="editor-dock">
+        {models.length > 0 && (
+          <select
+            className="select"
+            style={{ maxWidth: 185, height: 30, fontSize: 12, padding: '2px 8px' }}
+            value={modelId}
+            onChange={(e) => setModelId(e.target.value)}
+            disabled={pending}
+            title={isEn ? 'Choose AI model for polishing / deflavoring' : '选择润色 / 去 AI 味使用的模型'}
+          >
+            {models.map((m) => (
+              <option key={m.id} value={m.id}>
+                {m.model ? `${m.label} · ${m.model}` : m.label}
+              </option>
+            ))}
+          </select>
+        )}
         <button
           type="button"
           className="btn small primary"

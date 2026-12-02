@@ -7,6 +7,7 @@ import { CopyText } from '@/components/CopyText';
 import { angleName } from '@/lib/studio/title';
 import { useI18n } from '@/lib/i18n';
 import { actTitleMatrix, actAdoptTitle, type TitleMatrixResult } from './actions';
+import type { SelectableModel } from '@/lib/llm/provider-models';
 
 // 标题矩阵 + 封面建议的出口。
 // 一次给一组**角度互不相同**的标题，用户是在「选」而不是在「审」——
@@ -39,15 +40,18 @@ function getAngleName(key: string, lang: 'zh' | 'en') {
 export function TitleMatrixCard({
   draftId,
   onUseAsCover,
+  models = [],
 }: {
   draftId?: string;
   /** 把某条标题 / 封面建议写进封面工位的「大字 / 副字」（由 TitleCoverPanel 提供） */
   onUseAsCover?: (mainTitle: string, subTitle?: string) => void;
+  models?: SelectableModel[];
 }) {
   const { lang } = useI18n();
   const [data, setData] = useState<Ok | null>(null);
   const [err, setErr] = useState('');
   const [adopted, setAdopted] = useState('');
+  const [modelId, setModelId] = useState('auto');
   const [pending, start] = useTransition();
   const router = useRouter();
 
@@ -56,7 +60,7 @@ export function TitleMatrixCard({
     setErr('');
     setAdopted('');
     start(async () => {
-      const r = await actTitleMatrix(draftId);
+      const r = await actTitleMatrix(draftId, modelId && modelId !== 'auto' ? modelId : undefined);
       if (!r.ok) {
         setErr(r.error);
         setData(null);
@@ -84,6 +88,22 @@ export function TitleMatrixCard({
   return (
     <div className="stack" style={{ gap: 12 }}>
       <div className="row wrap" style={{ gap: 8, alignItems: 'center' }}>
+        {models.length > 0 && (
+          <select
+            className="select"
+            style={{ maxWidth: 185, fontSize: 12 }}
+            value={modelId}
+            onChange={(e) => setModelId(e.target.value)}
+            disabled={pending}
+            title={lang === 'en' ? 'Choose model for title generation' : '选择生成标题的模型'}
+          >
+            {models.map((m) => (
+              <option key={m.id} value={m.id}>
+                {m.model ? `${m.label} · ${m.model}` : m.label}
+              </option>
+            ))}
+          </select>
+        )}
         <button className="btn btn-sm btn-primary" onClick={run} disabled={pending || !draftId}>
           <Icon.sparkles size={14} /> {pending ? (lang === 'en' ? 'Generating…' : '生成中…') : (lang === 'en' ? 'Generate Title Matrix + Cover Ideas' : '生成标题矩阵 + 封面建议')}
         </button>

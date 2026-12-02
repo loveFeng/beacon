@@ -12,6 +12,7 @@ import type { MediaAssetSummary } from '@/lib/media/store';
 import type { StylePreset } from './cover-actions';
 import type { FamilyMember } from '@/lib/studio/family';
 import type { SkillSummary } from '@/lib/skills';
+import type { SelectableModel } from '@/lib/llm/provider-models';
 
 type AssistTabKey = 'polish' | 'cover' | 'multi';
 
@@ -37,6 +38,8 @@ export function AssistPane({
   materials,
   draftIllustrations,
   illustrationStyles,
+  textModels = [],
+  imageModels = [],
   onTriggerPolish,
   onTriggerCompliance,
   onTriggerToneRewrite,
@@ -66,6 +69,8 @@ export function AssistPane({
   /** 正文配图：这一篇已经出过的图 + 可选风格（入口见「标题封面」页签下的「给正文配图」） */
   draftIllustrations: { id?: string; url: string; scene: string; anchor?: string; aigcEmbedded: boolean }[];
   illustrationStyles: { key: string; name: string; hint: string }[];
+  textModels?: SelectableModel[];
+  imageModels?: SelectableModel[];
   onTriggerPolish?: () => void;
   onTriggerCompliance?: () => void;
   onTriggerToneRewrite?: () => void;
@@ -168,6 +173,8 @@ export function AssistPane({
                 covers={draftCovers}
                 coverAssetId={coverAssetId}
                 stylePresets={stylePresets}
+                textModels={textModels}
+                imageModels={imageModels}
               />
             )}
             {activeView === 'advisor' && draftId && (
@@ -192,6 +199,7 @@ export function AssistPane({
                 skills={skills}
                 draftPlatform={platform}
                 materials={materials}
+                models={textModels}
               />
             )}
             {activeView === 'illust' && (
@@ -200,6 +208,8 @@ export function AssistPane({
                 platform={platform}
                 styles={illustrationStyles}
                 existing={draftIllustrations}
+                textModels={textModels}
+                imageModels={imageModels}
               />
             )}
           </div>

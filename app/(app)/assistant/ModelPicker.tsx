@@ -47,13 +47,26 @@ export function ModelPicker({
     return m.label;
   };
 
+  const getTriggerText = (m: SelectableModel) => {
+    const base = getModelLabel(m);
+    return m.model ? `${base} · ${m.model}` : base;
+  };
+
   const getModelNote = (m: SelectableModel) => {
     if (isEn) {
       if (m.id === 'auto' || m.kind === 'auto') return 'Routes automatically by function; uses default provider if unconfigured';
       if (m.id === 'platform' || m.kind === 'platform') return 'Platform covered · billed by plan tier, no key needed';
-      if (m.kind === 'byok') return m.note.includes('默认') ? 'Your default channel · Uses your quota' : 'Custom connected · Uses your quota';
+      if (m.kind === 'byok') return m.note.includes('默认') ? 'Your default model · Uses your quota' : 'Custom connected · Uses your quota';
     }
     return m.note;
+  };
+
+  const kindTag = (k?: string) => {
+    if (!k || k === 'chat' || k === 'unknown') return null;
+    if (k === 'image') return isEn ? 'Image' : '生图';
+    if (k === 'video') return isEn ? 'Video' : '视频';
+    if (k === 'embedding') return isEn ? 'Embed' : '向量';
+    return null;
   };
 
   const groups: { title: string; items: SelectableModel[] }[] = [
@@ -72,7 +85,9 @@ export function ModelPicker({
         title={getModelNote(current)}
       >
         <Icon.cpu size={13} />
-        <span>{getModelLabel(current)}</span>
+        <span style={{ maxWidth: 220, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+          {getTriggerText(current)}
+        </span>
         <Icon.chevron size={12} />
       </button>
       {open && (
@@ -80,30 +95,32 @@ export function ModelPicker({
           {groups.map((g) => (
             <div key={g.title || 'auto'}>
               {g.title && <div className="model-picker-group">{g.title}</div>}
-              {g.items.map((m) => (
-                <button
-                  key={m.id}
-                  type="button"
-                  className={`model-picker-item${m.id === value ? ' active' : ''}`}
-                  onClick={() => {
-                    onChange(m.id);
-                    try { localStorage.setItem(LS_KEY, m.id); } catch { /* 隐私模式下写不进，不影响选择生效 */ }
-                    setOpen(false);
-                  }}
-                >
-                  <span className="row" style={{ gap: 6, alignItems: 'center' }}>
-                    <b className="small">{getModelLabel(m)}</b>
-                    {m.model && <span className="mono small muted">{m.model}</span>}
-                    {m.overseas && <span className="badge badge-amber">{isEn ? 'Overseas' : '境外'}</span>}
-                    {m.id === value && <Icon.check size={12} />}
-                  </span>
-                  <span className="small muted">{getModelNote(m)}</span>
-                </button>
-              ))}
+              {g.items.map((m) => {
+                const kt = kindTag(m.modelKind);
+                return (
+                  <button
+                    key={m.id}
+                    type="button"
+                    className={`model-picker-item${m.id === value ? ' active' : ''}`}
+                    onClick={() => {
+                      onChange(m.id);
+                      try { localStorage.setItem(LS_KEY, m.id); } catch { /* 隐私模式下写不进，不影响选择生效 */ }
+                      setOpen(false);
+                    }}
+                  >
+                    <span className="row" style={{ gap: 6, alignItems: 'center', flexWrap: 'wrap' }}>
+                      <b className="small">{getModelLabel(m)}</b>
+                      {m.model && <span className="mono small muted">{m.model}</span>}
+                      {kt && <span className="badge badge-gray">{kt}</span>}
+                      {m.id === value && <Icon.check size={12} />}
+                    </span>
+                    <span className="small muted">{getModelNote(m)}</span>
+                  </button>
+                );
+              })}
             </div>
           ))}
-          {/* 没有自接入渠道时给一条去配的路——否则用户只看到「自动/平台」两项，
-              不知道原来可以填自己的 Key */}
+          {/* 没有自接入渠道时给一条去配的路 */}
           {!models.some((m) => m.kind === 'byok') && (
             <a href="/settings/keys" className="model-picker-item">
               <b className="small">{isEn ? '+ Connect My Own Model' : '+ 接入我自己的模型'}</b>
@@ -122,8 +139,11 @@ export function ModelPicker({
 export function readPickedModel(models: SelectableModel[]): string {
   try {
     const v = localStorage.getItem(LS_KEY);
-    // 存过的渠道可能已被删除/停用——校验一遍再用，否则会一直指着一个不存在的 id
-    if (v && models.some((m) => m.id === v)) return v;
+    if (v) {
+      if (models.some((m) => m.id === v)) return v;
+      const legacy = models.find((m) => m.providerId === v);
+      if (legacy) return legacy.id;
+    }
   } catch { /* 隐私模式 */ }
   return models[0]?.id ?? 'auto';
 }

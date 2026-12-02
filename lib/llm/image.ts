@@ -19,6 +19,8 @@ import { can } from '../edition';
 import { pickPlatformProvider, routedPlatformProvider } from './platform-providers';
 import { assertPlatformBudget } from '../ops/platform-config';
 import { getChatgptChannel, chatgptProviderFromRow, type ChatgptChannelRow } from './chatgpt/channel';
+import { parseModelChoice, parseProviderModels } from './provider-models';
+import { buildImageEditsFormData, editsUrl } from './magpie';
 
 const log = createLogger({ module: 'image' });
 
@@ -111,36 +113,73 @@ export function openaiImageSize(size: string): '1024x1024' | '1536x1024' | '1024
  *   ③ 平台兜底 —— 仅当显式配了 BEACON_IMAGE_LLM_MODEL 才开（平台默认文本 Key 未必是方舟 Key，
  *      不显式配就不假设它能生图）。
  */
-async function resolveImageProvider(tenantId: string | null): Promise<ImageProvider | null> {
-  if (tenantId) {
-    // image 读侧认 doubao + custom：doubao 走方舟 /images/generations（带 watermark），
-    // custom 走自定义 OpenAI 兼容端点（例如经 CLI Proxy 跑 Nano Banana 2，无服务端水印，
-    // 隐式 AIGC 标识照常在 lib/cover/run.ts 注入，与 ChatGPT 订阅渠道同口径）。
+async function resolveImageProvider(tenantId: string | null, providerId?: string): Promise<ImageProvider | null> {
+  const forcePlatform = providerId === 'platform';
+  if (tenantId && !forcePlatform) {
     const providers = await prisma.modelProvider.findMany({
-      where: { tenantId, vendor: { in: ['doubao', 'custom'] }, status: { not: 'failed' } },
+      where: { tenantId, status: { not: 'failed' } },
+      orderBy: [{ isDefault: 'desc' }, { createdAt: 'asc' }],
     });
-    // ① 显式路由到 image 的渠道（doubao 或 custom）：用它的 model
+
+    // 0) 界面显式指定渠道/模型（支持 providerId::modelId，任意 vendor 不受限制）
+    if (providerId && providerId !== 'auto') {
+      const parsed = parseModelChoice(providerId);
+      const picked = providers.find((p) => p.id === providerId) ?? providers.find((p) => p.id === parsed.providerId);
+      if (!picked) return null;
+      if (picked.vendor === 'chatgpt') {
+        if (!can('chatgptSubscription')) return null;
+        return {
+          baseUrl: '',
+          apiKey: '',
+          model: parsed.modelId || picked.model,
+          source: 'byok',
+          vendor: 'chatgpt',
+          chatgpt: picked,
+        };
+      }
+      return {
+        baseUrl: picked.baseUrl,
+        apiKey: decryptKey(picked.apiKeyEnc),
+        model: parsed.modelId || picked.model,
+        source: 'byok',
+        vendor: picked.vendor,
+      };
+    }
+
+    // ① 显式路由到 image 的渠道（任意非 chatgpt 渠道：doubao / magpie / custom / openai / ...）
     for (const p of providers) {
+      if (p.vendor === 'chatgpt') continue;
       const routing = parseJson<Record<string, string>>(p.routing, {});
-      if (routing.image === p.id) {
-        return { baseUrl: p.baseUrl, apiKey: decryptKey(p.apiKeyEnc), model: p.model, source: 'byok', vendor: p.vendor };
+      const parsed = parseModelChoice(routing.image);
+      if (parsed.providerId === p.id) {
+        return {
+          baseUrl: p.baseUrl,
+          apiKey: decryptKey(p.apiKeyEnc),
+          model: parsed.modelId || p.model,
+          source: 'byok',
+          vendor: p.vendor,
+        };
       }
     }
     // ①b ChatGPT 订阅渠道**显式**指到 image（2026-09-15，只在整机版/私有化）：走 Responses 的 image_generation 工具。
-    //    不兜底、不静默：它出的图没有方舟那种服务端强制的显式水印，只有用户自己把「封面生图」指过去才用；
-    //    隐式标识照常在 lib/cover/run.ts 注入。排在「任意豆包渠道」之前，因为显式路由永远压过顺带命中。
     if (can('chatgptSubscription')) {
       const gpt = await getChatgptChannel(tenantId);
       if (gpt && gpt.status !== 'failed' && parseJson<Record<string, string>>(gpt.routing, {}).image === gpt.id) {
         return { baseUrl: '', apiKey: '', model: gpt.model, source: 'byok', vendor: 'chatgpt', chatgpt: gpt };
       }
     }
-    // ② 任意豆包渠道：复用 base+key，模型强制默认即梦（该渠道的 model 多半是文本/视频模型，不能拿来生图）。
-    //    只兜底 doubao——custom 渠道没有「默认图模型」概念，不显式路由就不假设它能生图。
+    // ②a 任意豆包渠道：复用 base+key，模型用默认即梦（该渠道的 model 多半是文本/视频模型）。
     const doubaoProviders = providers.filter((p) => p.vendor === 'doubao');
     const any = doubaoProviders.find((p) => p.isDefault) ?? doubaoProviders[0];
     if (any) {
       return { baseUrl: any.baseUrl, apiKey: decryptKey(any.apiKeyEnc), model: DEFAULT_IMAGE_MODEL, source: 'byok', vendor: 'doubao' };
+    }
+    // ②b Magpie 渠道下若通过 /models 发现了绘图模型（kind === 'image'），自动复用该生图模型
+    for (const p of providers.filter((x) => x.vendor === 'magpie')) {
+      const imgEntry = parseProviderModels(p.models, p.model).find((m) => m.kind === 'image');
+      if (imgEntry) {
+        return { baseUrl: p.baseUrl, apiKey: decryptKey(p.apiKeyEnc), model: imgEntry.id, source: 'byok', vendor: 'magpie' };
+      }
     }
   }
 
@@ -191,13 +230,13 @@ export async function imageMisroutedVendor(): Promise<string | null> {
  * 这个租户能不能生图（有没有可用的图像 provider）。
  * 给封面管线在**花一次抽标题的文本调用之前**先失败用——没配渠道就别白烧那一次。
  */
-export async function imageConfigured(tenantId: string | null): Promise<boolean> {
-  return (await resolveImageProvider(tenantId)) !== null;
+export async function imageConfigured(tenantId: string | null, providerId?: string): Promise<boolean> {
+  return (await resolveImageProvider(tenantId, providerId)) !== null;
 }
 
 /** 这个租户的图像来源（platform / byok），给配额状态展示用；没配则 null。 */
-export async function imageSource(tenantId: string | null): Promise<QuotaSource | null> {
-  return (await resolveImageProvider(tenantId))?.source ?? null;
+export async function imageSource(tenantId: string | null, providerId?: string): Promise<QuotaSource | null> {
+  return (await resolveImageProvider(tenantId, providerId))?.source ?? null;
 }
 
 function generationsUrl(baseUrl: string): string {
@@ -206,12 +245,23 @@ function generationsUrl(baseUrl: string): string {
 }
 
 /**
- * provider 只回 url 时的取回闸：只跟 https、且主机名不是 IP 字面量 / localhost / 内网后缀。
- * baseUrl 是租户自己填的（BYOK），不能让一个租户借我们的服务端去拉内网地址。
+ * provider 只回 url 时的取回闸：
+ *   - 若与当前配置渠道的 baseUrl 同源（例如用户自己配的 http://127.0.0.1:3425 Magpie 代理），直接放行；
+ *   - 否则只放行公网 https，且主机名不是 IP 字面量 / localhost / 内网后缀（防租户借服务端打内网）。
  */
-export function safeRemoteImageUrl(raw: string): boolean {
+export function safeRemoteImageUrl(raw: string, allowedBaseUrl?: string): boolean {
   try {
     const u = new URL(raw);
+    if (allowedBaseUrl) {
+      try {
+        const base = new URL(allowedBaseUrl);
+        if ((u.protocol === 'http:' || u.protocol === 'https:') && u.origin === base.origin) {
+          return true;
+        }
+      } catch {
+        // ignore invalid allowedBaseUrl
+      }
+    }
     if (u.protocol !== 'https:') return false;
     const h = u.hostname.toLowerCase();
     if (h === 'localhost' || h.endsWith('.local') || h.endsWith('.internal') || h.endsWith('.localhost')) return false;
@@ -237,11 +287,18 @@ function decodeBase64(b64: string): Uint8Array {
 export async function llmImage(
   tenantId: string | null,
   req: ImageGenRequest,
-  opts?: { timeoutMs?: number },
+  opts?: { timeoutMs?: number; providerId?: string },
 ): Promise<ImageGenResult> {
   assertNotDemo(tenantId); // 演示租户不烧钱（图像更贵，这道兜底更要紧）
-  const provider = await resolveImageProvider(tenantId);
+  const provider = await resolveImageProvider(tenantId, opts?.providerId);
   if (!provider) {
+    if (opts?.providerId && opts.providerId !== 'auto' && opts.providerId !== 'platform') {
+      return {
+        ok: false,
+        reason: 'not_configured',
+        error: '指定的生图模型渠道不存在或已失效，请在「接入与密钥」检查或换一个模型',
+      };
+    }
     // 指错了家要单独说：用户明明在运维台配了 image 路由，只回一句「未配置」他会一直改不对。
     const misrouted = await imageMisroutedVendor();
     if (misrouted) {
@@ -257,7 +314,7 @@ export async function llmImage(
     return {
       ok: false,
       reason: 'not_configured',
-      error: `封面生成要用火山方舟（豆包）或「自定义 OpenAI 兼容端点」渠道：到「接入与密钥」加一个「火山引擎 豆包」渠道（最省事，复用方舟 Key 即可），或加一个 custom 渠道指向你的 OpenAI 兼容生图代理（平台若已在运维台配了生图渠道，也会自动用上）。${IMAGE_MODEL_HINT}`,
+      error: `没有可用的生图渠道：在页面中选择一个绘图模型，或到「接入与密钥」添加 Magpie / 火山引擎豆包 / 自定义端点，并在功能路由中把「封面生图」指到它。${IMAGE_MODEL_HINT}`,
     };
   }
 
@@ -317,37 +374,64 @@ export async function llmImage(
   }
 
   try {
-    const body: Record<string, unknown> = {
-      model: provider.model,
-      prompt: req.prompt,
-      size: req.size,
-      response_format: 'b64_json',
-    };
-    if (provider.vendor === 'doubao') {
-      // 方舟专属：服务端强制显式 AI 水印（《标识办法》第四条）+ 参考图（图生图「主体保真」）。
-      body.watermark = true;
-      // 参考图：单张传字符串，多张传数组（方舟两种都接受）。data:URI 内联，不外链——
-      // 与截图/视频同一个理由：不为了让模型能取而先把用户的人像照挂到公网上。
-      if (req.referenceImages?.length) {
-        body.image = req.referenceImages.length === 1 ? req.referenceImages[0] : req.referenceImages;
+    const timeoutMs = opts?.timeoutMs ?? IMAGE_TIMEOUT_MS;
+    let res: Response | null = null;
+
+    // 非豆包（Magpie / OpenAI 兼容端点）带参考图时，优先走 multipart POST /images/edits
+    if (provider.vendor !== 'doubao' && req.referenceImages?.length) {
+      const form = await buildImageEditsFormData({
+        model: provider.model,
+        prompt: req.prompt,
+        size: req.size,
+        referenceImages: req.referenceImages,
+        allowFetchUrl: (u) => safeRemoteImageUrl(u, provider.baseUrl),
+      });
+      if (form) {
+        const editRes = await fetch(editsUrl(provider.baseUrl), {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${provider.apiKey}` },
+          body: form,
+          signal: AbortSignal.timeout(timeoutMs),
+        });
+        if (editRes.status !== 404 && editRes.status !== 405 && editRes.status !== 501) {
+          res = editRes;
+        }
       }
     }
-    // custom（自定义 OpenAI 兼容端点）：走纯 OpenAI /images/generations 形状，
-    // 不带 watermark（端点不一定支持，且无服务端强制显式标识——隐式标识在 lib/cover/run.ts 注入，
-    // 与 ChatGPT 订阅渠道同口径），也不带方舟专属的 image 参考图字段。
 
-    const timeoutMs = opts?.timeoutMs ?? IMAGE_TIMEOUT_MS;
-    const res = await fetch(generationsUrl(provider.baseUrl), {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${provider.apiKey}` },
-      body: JSON.stringify(body),
-      signal: AbortSignal.timeout(timeoutMs),
-    });
+    if (!res) {
+      const body: Record<string, unknown> =
+        provider.vendor === 'doubao'
+          ? {
+              model: provider.model,
+              prompt: req.prompt,
+              size: req.size,
+              response_format: 'b64_json',
+              // 方舟专属：服务端强制显式 AI 水印（《标识办法》第四条）+ 参考图（图生图「主体保真」）。
+              watermark: true,
+              ...(req.referenceImages?.length
+                ? { image: req.referenceImages.length === 1 ? req.referenceImages[0] : req.referenceImages }
+                : {}),
+            }
+          : {
+              model: provider.model,
+              prompt: req.prompt,
+              size: req.size,
+              response_format: 'b64_json',
+            };
+
+      res = await fetch(generationsUrl(provider.baseUrl), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${provider.apiKey}` },
+        body: JSON.stringify(body),
+        signal: AbortSignal.timeout(timeoutMs),
+      });
+    }
 
     if (!res.ok) {
       const detail = await res.text().catch(() => '');
       await giveBack(); // 调用失败不占名额（同 llmVideo/llmVision 口径）
-      // 方舟的报错有专属翻译（模型未开通/尺寸不支持等）；custom 端点的报错形状各异，直接回原文更准。
+      // 方舟的报错有专属翻译（模型未开通/尺寸不支持等）；其余端点的报错形状各异，直接回原文更准。
       const error =
         provider.vendor === 'doubao'
           ? explainArkError(res.status, detail, provider.model, req.size)
@@ -361,7 +445,7 @@ export async function llmImage(
       let bytes: Uint8Array | null = null;
       if (d.b64_json) {
         bytes = decodeBase64(d.b64_json);
-      } else if (d.url && safeRemoteImageUrl(d.url)) {
+      } else if (d.url && safeRemoteImageUrl(d.url, provider.baseUrl)) {
         // 兼容只回 url 的代理：服务端取回成字节（仍然不把直链交给前端）
         const r = await fetch(d.url, { signal: AbortSignal.timeout(30_000) }).catch(() => null);
         if (r?.ok) bytes = new Uint8Array(await r.arrayBuffer());

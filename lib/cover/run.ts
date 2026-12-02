@@ -76,6 +76,8 @@ export type CoverRunInput = {
   portraitConsent?: boolean;
   /** 进度回调（SSE 用）。 */
   onProgress?: (step: 'meta' | 'image' | 'tag', message: string) => void;
+  /** 可选指定渠道/模型（providerId 或 providerId::modelId） */
+  providerId?: string;
 };
 
 export type CoverImage = {
@@ -135,12 +137,13 @@ function checkReferenceList(list: string[] | undefined, max: number, label: stri
 export async function runCover(input: CoverRunInput): Promise<CoverRunResult> {
   const progress = input.onProgress ?? (() => {});
 
+  const providerId = input.providerId && input.providerId !== 'auto' ? input.providerId : undefined;
   // 先确认能生图，再花抽标题那次文本调用——没配渠道就别白烧一次 generation。
-  if (!(await imageConfigured(input.tenantId))) {
+  if (!(await imageConfigured(input.tenantId, providerId))) {
     return {
       ok: false,
       reason: 'not_configured',
-      error: `封面生成要先在「接入与密钥」加一个「火山引擎 豆包」渠道（最省事），或加一个 custom 渠道指向你的 OpenAI 兼容生图代理。${IMAGE_MODEL_HINT}`,
+      error: `封面生成要先在「接入与密钥」配置可用的生图模型渠道（或选择兼容 OpenAI / Magpie 的生图模型）。${IMAGE_MODEL_HINT}`,
     };
   }
 
@@ -324,11 +327,15 @@ export async function runCover(input: CoverRunInput): Promise<CoverRunResult> {
         : `正在生成 ${job.spec.label} 封面（通常 20–60 秒）…`,
     );
     const prompt = buildFor(job);
-    const img = await llmImage(input.tenantId, {
-      prompt,
-      size: job.spec.size,
-      referenceImages: referenceImages.length ? referenceImages : undefined,
-    });
+    const img = await llmImage(
+      input.tenantId,
+      {
+        prompt,
+        size: job.spec.size,
+        referenceImages: referenceImages.length ? referenceImages : undefined,
+      },
+      { providerId },
+    );
     if (!img.ok) {
       firstFailure ??= { reason: img.reason, error: img.error };
       // 配额撞墙就别继续试后面几张了：结果一样，只是多等几秒

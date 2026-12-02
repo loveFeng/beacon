@@ -3,6 +3,7 @@ import { decryptKey } from '../crypto';
 import { parseJson } from '../json';
 import { looksNonChatModel } from '../constants';
 import { pingProvider } from '../llm/connectivity';
+import { parseModelChoice, parseProviderModels } from '../llm/provider-models';
 import { imageConfigured, imageSource, imageMisroutedVendor } from '../llm/image';
 import { embedderInfo } from '../vector/embed';
 import { readBotSecrets } from '../bot';
@@ -60,12 +61,18 @@ export async function checkTenantConnections(ctx: {
     const pings = await Promise.all(
       providers.map(async (p) => {
         const routing = parseJson<Record<string, string>>(p.routing, {});
-        const nonChat = routing.image === p.id || routing.video === p.id || looksNonChatModel(p.model);
+        const modelIds = parseProviderModels(p.models, p.model).map((m) => m.id);
+        const hasChatModel = modelIds.some((m) => !looksNonChatModel(m));
+        const routedNonChat =
+          parseModelChoice(routing.image).providerId === p.id ||
+          parseModelChoice(routing.video).providerId === p.id;
+        const nonChat = !hasChatModel && (routedNonChat || looksNonChatModel(p.model));
         const r = await pingProvider({
           label: p.label,
           baseUrl: p.baseUrl,
           apiKey: decryptKey(p.apiKeyEnc),
           model: p.model,
+          models: modelIds,
           nonChat,
         });
         // 顺手把状态写回去：用户点一次检测，列表上的小圆点也该跟着变
@@ -103,7 +110,7 @@ export async function checkTenantConnections(ctx: {
       group: 'image',
       name: '生图渠道',
       state: 'warn',
-      detail: `已就绪（${imgSrc === 'platform' ? '用平台渠道，走平台额度' : '用你自己的方舟 Key'}）· 检测不真出图，避免产生费用`,
+      detail: `已就绪（${imgSrc === 'platform' ? '用平台渠道，走平台额度' : '用你自己的渠道 Key'}）· 检测不真出图，避免产生费用`,
     });
   } else {
     rows.push({
@@ -111,7 +118,7 @@ export async function checkTenantConnections(ctx: {
       name: '生图渠道',
       state: 'idle',
       detail: '没有可用的生图渠道，封面与配图无法生成',
-      fix: '加一条「火山引擎 豆包」渠道即可（同一把方舟 Key 文本/生图通用）',
+      fix: '加一条 Magpie / 豆包 / 自定义端点渠道，或在功能路由里把「封面生图」指到对应模型',
     });
   }
 

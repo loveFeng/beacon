@@ -22,19 +22,24 @@ export async function pingProvider(p: {
   baseUrl: string;
   apiKey: string;
   model: string;
+  /** 同渠道下关联的多个模型（若有对话模型，优先挑对话模型来测连通性） */
+  models?: string[];
   /** 显式路由到 image/video，或模型名一看就不是对话模型 */
   nonChat?: boolean;
 }): Promise<PingResult> {
-  const nonChat = p.nonChat ?? looksNonChatModel(p.model);
+  const allModels = (p.models && p.models.length > 0 ? p.models : [p.model]).filter(Boolean);
+  const chatModel = allModels.find((m) => !looksNonChatModel(m));
+  const testModel = chatModel ?? p.model;
+  const nonChat = chatModel ? false : (p.nonChat ?? looksNonChatModel(testModel));
   const provider = new OpenAICompatibleProvider({
     name: p.label,
     baseUrl: p.baseUrl,
     apiKey: p.apiKey,
-    model: p.model,
+    model: testModel,
   });
   try {
     await provider.complete([{ role: 'user', content: 'ping' }], { temperature: 0 });
-    return { ok: true, status: 'ok', detail: '连通正常' };
+    return { ok: true, status: 'ok', detail: `连通正常（测通模型：${testModel}）` };
   } catch (e) {
     const msg = (e as Error).message;
     if (nonChat && !AUTH_ERROR_RE.test(msg)) {

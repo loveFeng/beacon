@@ -5,6 +5,7 @@ import { useRouter } from 'next/navigation';
 import { Icon } from '@/components/icons';
 import { actDraft } from './actions';
 import { useI18n } from '@/lib/i18n';
+import type { SelectableModel } from '@/lib/llm/provider-models';
 
 // 「AI 生成初稿」+ 深度模式开关。
 //
@@ -18,9 +19,18 @@ import { useI18n } from '@/lib/i18n';
 // 深度模式仍走 server action —— 它中间那段是大纲，流式显示大纲会让人以为那就是成稿。
 // 流式失败（网关不支持 SSE、反代缓冲、模型不支持流）**自动回落**到 action，
 // 用户最多是少了逐字效果，不会因此起不了稿。
-export function DraftButton({ draftId, topicId }: { draftId: string | null; topicId?: string }) {
+export function DraftButton({
+  draftId,
+  topicId,
+  models = [],
+}: {
+  draftId: string | null;
+  topicId?: string;
+  models?: SelectableModel[];
+}) {
   const { lang } = useI18n();
   const [deep, setDeep] = useState(false);
+  const [modelId, setModelId] = useState('auto');
   const [pending, start] = useTransition();
   const [streaming, setStreaming] = useState(false);
   const [preview, setPreview] = useState(''); // 流式增量，仅用于「正在写」的即时反馈
@@ -38,7 +48,11 @@ export function DraftButton({ draftId, topicId }: { draftId: string | null; topi
 
   function runAction(note = '已生成一版初稿') {
     start(async () => {
-      const r = await actDraft(draftId, { deep, topicId });
+      const r = await actDraft(draftId, {
+        deep,
+        topicId,
+        providerId: modelId && modelId !== 'auto' ? modelId : undefined,
+      });
       if (!r.ok) {
         setErr(r.error ?? '生成失败');
         setPreview('');
@@ -60,7 +74,11 @@ export function DraftButton({ draftId, topicId }: { draftId: string | null; topi
       const res = await fetch('/api/studio/draft/stream', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ draftId, topicId }),
+        body: JSON.stringify({
+          draftId,
+          topicId,
+          providerId: modelId && modelId !== 'auto' ? modelId : undefined,
+        }),
       });
       if (!res.ok || !res.body) {
         // 4xx/5xx 是**设计内拒绝**（配额用尽/没选题/无权限），如实展示，不要回落重跑一次白烧额度
@@ -140,7 +158,23 @@ export function DraftButton({ draftId, topicId }: { draftId: string | null; topi
 
   return (
     <div className="stack" style={{ gap: 8 }}>
-      <div className="row" style={{ gap: 8, alignItems: 'center' }}>
+      <div className="row wrap" style={{ gap: 8, alignItems: 'center' }}>
+        {models.length > 0 && (
+          <select
+            className="select input"
+            style={{ maxWidth: 190, fontSize: 12, padding: '4px 8px' }}
+            value={modelId}
+            onChange={(e) => setModelId(e.target.value)}
+            disabled={busy}
+            title={lang === 'en' ? 'Choose drafting model' : '选择起草模型'}
+          >
+            {models.map((m) => (
+              <option key={m.id} value={m.id}>
+                {m.model ? `${m.label} · ${m.model}` : m.label}
+              </option>
+            ))}
+          </select>
+        )}
         <label
           className="row small muted"
           style={{ gap: 4, alignItems: 'center', cursor: 'pointer', whiteSpace: 'nowrap' }}

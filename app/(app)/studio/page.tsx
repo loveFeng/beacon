@@ -22,6 +22,7 @@ import { MakeTabs } from '@/components/MakeTabs';
 import { HubHeader } from '@/components/HubHeader';
 import { getServerLang } from '@/lib/i18n/server';
 import { getDictionary } from '@/lib/i18n/dict';
+import { listSelectableModels } from '@/lib/llm/selectable';
 
 export const dynamic = 'force-dynamic';
 
@@ -55,7 +56,7 @@ export default async function StudioPage({
   // 排在第 2 波和第 10 波上，可它们的入参只有 sp.topicId / s.tenantId / s.accountId
   //（第 52~53 行就已就绪），跟 drafts 没有任何数据依赖。生产库跨区一跳 32ms，
   // 白等两跳。并发从 4 涨到 8，离池子 15 还远。
-  const [drafts, skills, materials, ownedAccounts, fromTopic, coverConfigured, coverSource, coverAccount] = await Promise.all([
+  const [drafts, skills, materials, ownedAccounts, fromTopic, coverConfigured, coverSource, coverAccount, textModels, imageModels] = await Promise.all([
     // 【只取列表要用的字段，正文不进这一份】原来是 `include: { topic:true, versions:{全量} }`：
     // 把**每篇草稿的每一版正文**都拉回服务端再塞进 RSC 流，而列表上只显示标题、状态、
     // 版本数和「最近一版是谁改的」。一份 30 版的稿子几百 KB，稿子一多就是几 MB。
@@ -99,6 +100,8 @@ export default async function StudioPage({
     imageConfigured(s.tenantId),
     imageSource(s.tenantId),
     prisma.creatorAccount.findUnique({ where: { id: s.accountId }, select: { personaCard: true } }),
+    listSelectableModels(s.tenantId, lang, { kind: 'chat' }),
+    listSelectableModels(s.tenantId, lang, { kind: 'image' }),
   ]);
   // 已经起过稿就直接定位过去；还没有就把 topicId 交给「AI 生成初稿」按钮。
   // **不在页面加载时替他生成**——那是一次真实调用要花额度，必须他自己点。
@@ -257,7 +260,7 @@ export default async function StudioPage({
                 <div className="small muted">{lang === 'en' ? 'Angle: ' : '切入角：'}{pendingTopic.angle}</div>
               )}
             </div>
-            {pendingTopic && <DraftButton draftId={null} topicId={pendingTopic.id} />}
+            {pendingTopic && <DraftButton draftId={null} topicId={pendingTopic.id} models={textModels} />}
           </div>
         </div>
       )}
@@ -286,6 +289,7 @@ export default async function StudioPage({
           draftTitle={selected?.title}
           initialPlatform={selected?.platform}
           versionSeq={latest?.seq ?? selected?._count.versions ?? 1}
+          models={textModels}
         />
 
         {/* 右栏（AI 与成品 318px） */}
@@ -311,6 +315,8 @@ export default async function StudioPage({
           materials={materials}
           draftIllustrations={draftIllustrations}
           illustrationStyles={COVER_STYLES.map((st) => ({ key: st.key, name: st.name, hint: st.hint }))}
+          textModels={textModels}
+          imageModels={imageModels}
         />
       </div>
     </>

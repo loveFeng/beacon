@@ -13,6 +13,7 @@ import { MakeTabs } from '@/components/MakeTabs';
 import { HubHeader } from '@/components/HubHeader';
 import { getServerLang } from '@/lib/i18n/server';
 import { getDictionary } from '@/lib/i18n/dict';
+import { listSelectableModels } from '@/lib/llm/selectable';
 
 export const dynamic = 'force-dynamic';
 
@@ -21,11 +22,12 @@ export default async function ImagesPage() {
   const lang = await getServerLang();
   const dict = getDictionary(lang);
 
-  const [configured, source, library, gallery] = await Promise.all([
+  const [configured, source, library, gallery, models] = await Promise.all([
     imageConfigured(s.tenantId),
     imageSource(s.tenantId),
     listLibrary(s.workspaceId, s.accountId),
     listGenerated(s.workspaceId, { take: 24 }),
+    listSelectableModels(s.tenantId, lang, { kind: 'image' }),
   ]);
   const quota = configured && source ? await getImageQuotaStatus(s.tenantId, source) : null;
 
@@ -65,6 +67,7 @@ export default async function ImagesPage() {
         }}
         retentionDays={COVER_RETENTION_DAYS}
         canWrite={can(s.role, 'content.create')}
+        models={models}
       />
 
       <Fold

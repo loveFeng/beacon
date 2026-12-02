@@ -102,14 +102,6 @@ export async function actSetPlatformRouting(fn: string, providerId: string) {
   const providers = await prisma.platformProvider.findMany();
   const target = providerId ? providers.find((p) => p.id === providerId) : null;
   if (providerId && !target) return { ok: false, error: '渠道不存在' };
-  // 图像/视频只有火山方舟这一条真走得通的路（读侧 lib/llm/image.ts / gateway.ts 也只在 doubao 里挑）。
-  // 指到别家等于指了个不会被采纳的值——与其静默无效，不如当场说清楚（租户侧 actSetRouting 同口径）。
-  if (target && (fn === 'image' || fn === 'video') && target.vendor !== 'doubao') {
-    return {
-      ok: false,
-      error: `${fn === 'image' ? '封面生图' : '视频理解'}只能用「火山引擎 豆包」渠道：别家的端点参数形状不同，生图还没有可强制开启的 AI 水印开关。`,
-    };
-  }
 
   // 存储口径与租户侧一致（渠道自己的 routing 里存 {fn: 自己的 id}）：
   // 指定 fn→P 要先把 fn 从别的渠道摘掉，再写进 P。

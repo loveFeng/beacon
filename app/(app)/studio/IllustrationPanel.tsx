@@ -4,6 +4,7 @@ import { useState, useTransition } from 'react';
 import { COVER_SPEC_OPTIONS } from '@/lib/cover/specs';
 import { useI18n } from '@/lib/i18n';
 import { actPlanIllustrationScenes, actRunIllustration } from './illustration-actions';
+import type { SelectableModel } from '@/lib/llm/provider-models';
 
 type Scene = { scene: string; anchor?: string };
 type Img = { id?: string; url: string; scene: string; anchor?: string; aigcEmbedded: boolean };
@@ -18,11 +19,15 @@ export function IllustrationPanel({
   platform,
   styles,
   existing,
+  textModels = [],
+  imageModels = [],
 }: {
   draftId?: string;
   platform?: string;
   styles: { key: string; name: string; hint: string }[];
   existing: Img[];
+  textModels?: SelectableModel[];
+  imageModels?: SelectableModel[];
 }) {
   const { lang } = useI18n();
   const [pending, start] = useTransition();
@@ -30,6 +35,8 @@ export function IllustrationPanel({
   const [scenes, setScenes] = useState<Scene[]>([]);
   const [styleKey, setStyleKey] = useState(styles[0]?.key ?? '');
   const [specKey, setSpecKey] = useState('');
+  const [textModelId, setTextModelId] = useState('auto');
+  const [imageModelId, setImageModelId] = useState('auto');
   const [extra, setExtra] = useState('');
   const [images, setImages] = useState<Img[]>(existing);
   const [msg, setMsg] = useState('');
@@ -43,7 +50,11 @@ export function IllustrationPanel({
     setErr('');
     setMsg('');
     start(async () => {
-      const r = await actPlanIllustrationScenes(draftId!, count);
+      const r = await actPlanIllustrationScenes(
+        draftId!,
+        count,
+        textModelId && textModelId !== 'auto' ? textModelId : undefined,
+      );
       if (!r.ok || !r.scenes) {
         setErr(r.error ?? (lang === 'en' ? 'Failed to extract scenes' : '拆画面失败'));
         return;
@@ -63,6 +74,7 @@ export function IllustrationPanel({
         styleKey,
         specKey: specKey || undefined,
         extra,
+        providerId: imageModelId && imageModelId !== 'auto' ? imageModelId : undefined,
       });
       if (!r.ok || !r.images) {
         setErr(r.error ?? (lang === 'en' ? 'Generation failed' : '出图失败'));
@@ -91,6 +103,22 @@ export function IllustrationPanel({
         <button className="btn btn-sm" disabled={pending} onClick={plan}>
           {lang === 'en' ? 'Extract Scenes from Text' : '从正文拆画面'}
         </button>
+        {textModels.length > 0 && (
+          <select
+            className="select"
+            style={{ maxWidth: 185, fontSize: 12 }}
+            value={textModelId}
+            onChange={(e) => setTextModelId(e.target.value)}
+            disabled={pending}
+            title={lang === 'en' ? 'Model for scene extraction' : '拆画面使用的文本模型'}
+          >
+            {textModels.map((m) => (
+              <option key={m.id} value={m.id}>
+                {m.model ? `${m.label} · ${m.model}` : m.label}
+              </option>
+            ))}
+          </select>
+        )}
         <button
           className="btn btn-sm btn-ghost"
           disabled={pending}
@@ -145,6 +173,19 @@ export function IllustrationPanel({
                 ))}
               </select>
             </label>
+            {imageModels.length > 0 && (
+              <label className="small" style={{ display: 'grid', gap: 4 }}>
+                {lang === 'en' ? 'Image Model' : '出图模型'}
+                <select className="select" value={imageModelId} onChange={(e) => setImageModelId(e.target.value)} style={{ maxWidth: 195 }}>
+                  {imageModels.map((m) => (
+                    <option key={m.id} value={m.id}>
+                      {m.model ? `${m.label} · ${m.model}` : m.label}
+                      {m.modelKind === 'image' ? (lang === 'en' ? ' [Image]' : ' [生图]') : ''}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            )}
             <input
               className="input"
               placeholder={lang === 'en' ? 'Additional requirements (optional)' : '补充要求（可选）'}

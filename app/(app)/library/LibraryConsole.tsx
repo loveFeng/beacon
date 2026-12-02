@@ -12,6 +12,7 @@ import {
   actAddInspiration,
 } from '../inspiration/actions';
 import { VideoAnalyzeCard } from './VideoAnalyzeCard';
+import type { SelectableModel } from '@/lib/llm/provider-models';
 
 export type LibraryItem = {
   id: string;
@@ -109,9 +110,10 @@ function getItemMetaAndStatus(it: LibraryItem, isEn: boolean) {
 interface LibraryConsoleProps {
   items: LibraryItem[];
   hasArkChannel?: boolean;
+  models?: SelectableModel[];
 }
 
-export function LibraryConsole({ items, hasArkChannel = false }: LibraryConsoleProps) {
+export function LibraryConsole({ items, hasArkChannel = false, models = [] }: LibraryConsoleProps) {
   const router = useRouter();
   const { lang, dict } = useI18n();
   const isEn = lang === 'en';
@@ -833,7 +835,7 @@ export function LibraryConsole({ items, hasArkChannel = false }: LibraryConsoleP
 
             {saveTab === 'video' && (
               <div style={{ marginTop: 4 }}>
-                <VideoAnalyzeCard hasArkChannel={hasArkChannel} />
+                <VideoAnalyzeCard hasArkChannel={hasArkChannel} models={models} />
               </div>
             )}
 

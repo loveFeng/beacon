@@ -5,6 +5,7 @@ import { CoverStation, type CoverQuota, type CoverText } from './CoverStation';
 import type { MediaAssetSummary } from '@/lib/media/store';
 import type { StylePreset } from './cover-actions';
 import { TitleMatrixCard } from './TitleMatrixCard';
+import type { SelectableModel } from '@/lib/llm/provider-models';
 
 // 「标题与封面」tab 的容器：封面工位在上（这一 tab 的出成品动作），标题矩阵在下（它的输入之一）。
 // 两者共享「封面大字 / 副字」这一份状态：标题矩阵每条标题旁的「作封面大字」、封面建议的
@@ -24,6 +25,8 @@ export function TitleCoverPanel({
   covers,
   coverAssetId,
   stylePresets,
+  textModels = [],
+  imageModels = [],
 }: {
   draftId?: string;
   platform?: string;
@@ -38,6 +41,8 @@ export function TitleCoverPanel({
   covers: MediaAssetSummary[];
   coverAssetId: string | null;
   stylePresets: StylePreset[];
+  textModels?: SelectableModel[];
+  imageModels?: SelectableModel[];
 }) {
   const [coverText, setCoverText] = useState<CoverText>({ mainTitle: '', subTitle: '' });
 
@@ -63,10 +68,12 @@ export function TitleCoverPanel({
         initialStylePresets={stylePresets}
         coverText={coverText}
         onCoverTextChange={setCoverText}
+        models={imageModels}
       />
       <div className="divider" style={{ margin: 0 }} />
       <TitleMatrixCard
         draftId={draftId}
+        models={textModels}
         onUseAsCover={(mainTitle, subTitle) =>
           setCoverText((prev) => ({ mainTitle, subTitle: subTitle ?? prev.subTitle }))
         }

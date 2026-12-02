@@ -19,6 +19,7 @@ import type { VideoSource } from './ark';
 import { pickPlatformProvider, invalidatePlatformProviderCache } from './platform-providers';
 import { can } from '../edition';
 import { currentJob } from '../jobs/current';
+import { parseModelChoice } from './provider-models';
 
 // LLM 网关：按「租户 BYOK 配置 → 平台默认 env → Mock」优先级选 provider，并支持按功能路由。
 // 合规约束（PRD §10.5）：region=overseas 的 provider 仅用于出海内容场景，且生成出口仍过合规检测。
@@ -79,24 +80,46 @@ export type VisionResult =
 export async function llmVision(
   tenantId: string | null,
   messages: ChatMessage[],
-  opts?: { temperature?: number; json?: boolean },
+  opts?: { temperature?: number; json?: boolean; providerId?: string },
 ): Promise<VisionResult> {
   assertNotDemo(tenantId);
-  const envProvider = visionFromEnv();
+  const forcePlatform = opts?.providerId === PLATFORM_PROVIDER_ID;
+
+  // 若用户在界面上显式选了一条 BYOK 渠道/模型（非 auto / platform），直接用该模型看图
+  let pickedByok: LlmProvider | null = null;
+  if (tenantId && opts?.providerId && opts.providerId !== 'auto' && !forcePlatform) {
+    const parsed = parseModelChoice(opts.providerId);
+    const providers = await prisma.modelProvider.findMany({
+      where: { tenantId, status: { not: 'failed' } },
+    });
+    const row = providers.find((p) => p.id === opts.providerId) ?? providers.find((p) => p.id === parsed.providerId);
+    if (!row) {
+      return {
+        ok: false,
+        reason: 'failed',
+        error: '指定的看图模型渠道不存在或已失效，请在「接入与密钥」检查或切回自动',
+      };
+    }
+    pickedByok = build({ ...row, model: parsed.modelId || row.model });
+  }
+
+  const envProvider = pickedByok ? null : visionFromEnv();
   // 整机版/私有化：没配视觉模型但接了 ChatGPT 订阅 → 用它看图（GPT 系列本就多模态，截图当 input_image 直接喂）。
   // 烧的是用户自己的订阅，按 byok 记账、不过平台预算闸。
-  const gpt = !envProvider && tenantId && can('chatgptSubscription') ? await getChatgptChannel(tenantId).catch(() => null) : null;
-  const provider = envProvider ?? (gpt && gpt.status !== 'failed' ? chatgptProviderFromRow(gpt) : null);
+  const gpt = !pickedByok && !envProvider && !forcePlatform && tenantId && can('chatgptSubscription')
+    ? await getChatgptChannel(tenantId).catch(() => null)
+    : null;
+  const provider = pickedByok ?? envProvider ?? (gpt && gpt.status !== 'failed' ? chatgptProviderFromRow(gpt) : null);
   if (!provider) {
     return {
       ok: false,
       reason: 'not_configured',
       error: can('chatgptSubscription')
-        ? '未配置视觉模型（在服务端设置 BEACON_VISION_LLM_MODEL，或到「接入与密钥」接入 ChatGPT 订阅，看图会自动走它）'
-        : '未配置视觉模型（需在服务端设置 BEACON_VISION_LLM_MODEL）',
+        ? '未配置视觉模型（可在对话模型里直接选择支持看图的渠道模型，或在服务端设置 BEACON_VISION_LLM_MODEL / 接入 ChatGPT 订阅）'
+        : '未配置视觉模型（可在模型选择器里直接选一条支持视觉的模型，或在服务端设置 BEACON_VISION_LLM_MODEL）',
     };
   }
-  const source: QuotaSource = envProvider ? 'platform' : 'byok';
+  const source: QuotaSource = pickedByok || !envProvider ? 'byok' : 'platform';
   if (source === 'platform') await assertPlatformBudget(); // 视觉模型走 env 平台渠道 = 平台垫付，同样受预算闸约束
   await assertLlmQuota(tenantId, source); // 真实付费调用，照常占额度
   try {
@@ -135,22 +158,32 @@ export type VideoResult =
  */
 async function resolveVideoProvider(
   tenantId: string | null,
+  providerId?: string,
 ): Promise<{ provider: LlmProvider; vendor: string } | null> {
   if (!tenantId) return null;
   const providers = await prisma.modelProvider.findMany({
     where: { tenantId, status: { not: 'failed' } },
   });
-  // video 读侧认 doubao + custom + gemini：doubao 走方舟 video_url，custom/gemini 走 image_url（见 videoPartForVendor）
-  const videoProviders = providers.filter((p) => p.vendor === 'doubao' || p.vendor === 'custom' || p.vendor === 'gemini');
-  if (!videoProviders.length) return null;
+  if (!providers.length) return null;
 
-  // ① 显式路由到 video 的渠道（任意支持的 vendor）
-  for (const p of videoProviders) {
-    const routing = parseJson<Record<string, string>>(p.routing, {});
-    if (routing.video === p.id) return { provider: build(p), vendor: p.vendor };
+  // 0) 界面显式指定的模型/渠道（支持 providerId::modelId，任意 vendor）
+  if (providerId && providerId !== 'auto' && providerId !== PLATFORM_PROVIDER_ID) {
+    const parsed = parseModelChoice(providerId);
+    const picked = providers.find((p) => p.id === providerId) ?? providers.find((p) => p.id === parsed.providerId);
+    if (!picked) return null;
+    return { provider: build({ ...picked, model: parsed.modelId || picked.model }), vendor: picked.vendor };
   }
-  // ②/③ 只对 doubao 自动挑选
-  const ark = videoProviders.filter((p) => p.vendor === 'doubao');
+
+  // ① 显式路由到 video 的渠道（任意 vendor，支持 providerId::modelId）
+  for (const p of providers) {
+    const routing = parseJson<Record<string, string>>(p.routing, {});
+    const parsed = parseModelChoice(routing.video);
+    if (parsed.providerId === p.id) {
+      return { provider: build({ ...p, model: parsed.modelId || p.model }), vendor: p.vendor };
+    }
+  }
+  // ②/③ 只对 doubao 自动挑选（未显式路由时不假设纯文本渠道能看视频）
+  const ark = providers.filter((p) => p.vendor === 'doubao');
   if (!ark.length) return null;
   return { provider: build(ark.find((p) => looksVideoCapable(p.model)) ?? ark[0]), vendor: 'doubao' };
 }
@@ -159,21 +192,28 @@ async function resolveVideoProvider(
  * 视频理解调用。产物是要写进库、要给用户当结论看的，所以口径与 llmVision 一致：
  * **绝不降级到 Mock**。没配渠道或调用失败，一律如实返回失败，由调用方告诉用户怎么办。
  *
- * 视频内容块按 provider 的 vendor 构造：方舟走 video_url（带 fps 抽帧），gemini/custom 走
- * image_url（Gemini OpenAI 兼容口径，不带 fps）——见 lib/llm/ark.ts 的 videoPartForVendor。
+ * 视频内容块按 provider 的 vendor 构造：方舟走 video_url（带 fps 抽帧），其余 OpenAI 兼容端点走
+ * image_url（Gemini/Magpie/custom 兼容口径，不带 fps）——见 lib/llm/ark.ts 的 videoPartForVendor。
  */
 export async function llmVideo(
   tenantId: string | null,
   input: { system: ChatMessage; source: VideoSource; fps?: number; facts: string },
-  opts?: { temperature?: number; json?: boolean; timeoutMs?: number },
+  opts?: { temperature?: number; json?: boolean; timeoutMs?: number; providerId?: string },
 ): Promise<VideoResult> {
   assertNotDemo(tenantId);
-  const resolved = await resolveVideoProvider(tenantId);
+  const resolved = await resolveVideoProvider(tenantId, opts?.providerId);
   if (!resolved) {
+    if (opts?.providerId && opts.providerId !== 'auto') {
+      return {
+        ok: false,
+        reason: 'failed',
+        error: '指定的视频分析渠道不存在或已失效，请在「接入与密钥」检查或切回自动',
+      };
+    }
     return {
       ok: false,
       reason: 'not_configured',
-      error: `视频分析要用你自己的火山方舟 API Key，或一条 custom / gemini 渠道（如经代理跑 Gemini 3.x）。到「接入与密钥」加一个「火山引擎 豆包」渠道（最省事），或加一个 custom / gemini 渠道并把「视频理解」指到它。${VIDEO_MODEL_HINT}`,
+      error: `视频分析需要一条可用的 BYOK 模型渠道。可以在界面直接选择支持视频理解的模型，或在「接入与密钥」将「视频理解」路由指到对应模型（doubao / magpie / gemini / custom 均可）。${VIDEO_MODEL_HINT}`,
     };
   }
   const { provider, vendor } = resolved;
@@ -224,42 +264,41 @@ async function resolveWithSource(
   // 用户显式选了「平台渠道」（外接入）：跳过自己的 BYOK 段，直接落到下面平台那一段。
   // 不这么做的话他选了平台、系统还是用他自己的 Key——那就是选项没生效。
   const forcePlatform = opts?.providerId === PLATFORM_PROVIDER_ID;
-  // 海外渠道能不能用：调用方显式放行（出海内容场景），或这个形态整体放行（整机版/私有化跑在客户自己机器上，
-  // 见 lib/edition.ts overseasLlm）。SaaS 里两者都没有 → 海外渠道整段跳过，行为与从前一致。
-  const overseasOk = opts?.allowOverseas === true || can('overseasLlm');
+  // ChatGPT 订阅渠道仍遵循部署形态能力开关；所有用户自填 Key（BYOK）渠道不做地域/合规拦截，自由使用。
+  const overseasOk = can('overseasLlm');
 
   if (tenantId && !forcePlatform) {
     const providers = await prisma.modelProvider.findMany({
       where: { tenantId, status: { not: 'failed' } },
     });
-    // 【最优先：用户在这次派活里当场选的那个模型】(2026-08-26 新任务页模型选择器)
+    // 【最优先：用户在这次派活里当场选的那个模型】(支持 providerId 或 providerId::modelId)
     //
     // ⚠️ 查询必须带 tenantId —— providerId 是**前端传上来的**，不校验归属就成了
-    // 「填别人租户的 provider id 就能用别人的 Key 花别人的钱」。这里靠 providers
-    // 本身已经是按 tenantId 查出来的，只在这个集合里找，跨租户的 id 自然落空。
-    // 落空时**不报错、按原有次序继续**：模型被删/被停用后用户的旧选择不该让他发不出消息。
+    // 「填别人租户的 provider id 就能用别人的 Key 花别人的钱」。
     if (opts?.providerId) {
-      const picked = providers.find((p) => p.id === opts.providerId);
-      if (picked && (picked.region !== 'overseas' || overseasOk)) {
-        return { provider: build(picked), source: 'byok' };
+      const parsed = parseModelChoice(opts.providerId);
+      const picked =
+        providers.find((p) => p.id === opts.providerId) ??
+        providers.find((p) => p.id === parsed.providerId);
+      if (picked && (picked.vendor !== CHATGPT_VENDOR || overseasOk)) {
+        return { provider: build({ ...picked, model: parsed.modelId || picked.model }), source: 'byok' };
       }
-      // 【显式指定就是严格的】（2026-09-11 审计修正）指定的渠道已删/失效/境外受限时**不**静默换成别的：
-      // 用户以为在用 A，账本记的是 B，成本与合规都解释不清。直接报错，让这次调用如实失败。
       throw new Error(picked ? '指定的模型渠道是境外渠道，这个功能不允许走境外模型' : '指定的模型渠道不存在或已失效，去「接入与密钥」换一条，或改回自动');
     }
-    // 优先：routing 指定了该功能的 provider
+    // 优先：routing 指定了该功能的 provider（支持 providerId 或 providerId::modelId）
     for (const want of fnOrder) {
       for (const p of providers) {
         const routing = parseJson<Record<string, string>>(p.routing, {});
-        if (routing[want] === p.id) {
-          if (p.region === 'overseas' && !overseasOk) continue;
-          return { provider: build(p), source: 'byok' };
+        const parsed = parseModelChoice(routing[want]);
+        if (parsed.providerId === p.id) {
+          if (p.vendor === CHATGPT_VENDOR && !overseasOk) continue;
+          return { provider: build({ ...p, model: parsed.modelId || p.model }), source: 'byok' };
         }
       }
     }
     // 次选：默认 provider
     const def = providers.find((p) => p.isDefault);
-    if (def && (def.region !== 'overseas' || overseasOk)) {
+    if (def && (def.vendor !== CHATGPT_VENDOR || overseasOk)) {
       return { provider: build(def), source: 'byok' };
     }
   }

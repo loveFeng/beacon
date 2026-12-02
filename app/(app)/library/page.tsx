@@ -1,14 +1,17 @@
 import { prisma } from '@/lib/db';
 import { getSession } from '@/lib/session';
 import { parseJson } from '@/lib/json';
+import { getServerLang } from '@/lib/i18n/server';
+import { listSelectableModels } from '@/lib/llm/selectable';
 import { LibraryConsole, type LibraryItem } from './LibraryConsole';
 
 export const dynamic = 'force-dynamic';
 
 export default async function LibraryPage() {
   const s = await getSession();
+  const lang = await getServerLang();
 
-  const [rows, arkChannels] = await Promise.all([
+  const [rows, channels, models] = await Promise.all([
     prisma.inspirationItem.findMany({
       where: {
         workspaceId: s.workspaceId,
@@ -19,8 +22,9 @@ export default async function LibraryPage() {
       take: 200,
     }),
     prisma.modelProvider.count({
-      where: { tenantId: s.tenantId, vendor: { in: ['doubao', 'custom', 'gemini'] }, status: { not: 'failed' } },
+      where: { tenantId: s.tenantId, status: { not: 'failed' } },
     }),
+    listSelectableModels(s.tenantId, lang, { kind: 'video' }),
   ]);
 
   const items: LibraryItem[] = rows.map((r) => ({
@@ -39,5 +43,5 @@ export default async function LibraryPage() {
     createdAt: r.createdAt.toISOString(),
   }));
 
-  return <LibraryConsole items={items} hasArkChannel={arkChannels > 0} />;
+  return <LibraryConsole items={items} hasArkChannel={channels > 0 || models.some((m) => m.id !== 'auto')} models={models} />;
 }

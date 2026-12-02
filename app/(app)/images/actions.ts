@@ -36,6 +36,7 @@ export async function actRunFreeImages(input: {
   specKey?: string;
   extra?: string;
   referenceAssetIds?: string[];
+  providerId?: string;
 }): Promise<FreeImageResult> {
   try {
     const s = await getSession();
@@ -60,6 +61,7 @@ export async function actRunFreeImages(input: {
       scenes,
       extra: input.extra,
       referenceAssetIds: input.referenceAssetIds,
+      providerId: input.providerId && input.providerId !== 'auto' ? input.providerId : undefined,
     });
     if (!r.ok) return { ok: false, error: r.error };
     revalidatePath('/images');

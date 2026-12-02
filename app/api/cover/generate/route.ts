@@ -55,6 +55,7 @@ type Body = {
   subjectAssetIds?: string[];
   backgroundAssetIds?: string[];
   portraitConsent?: boolean;
+  providerId?: string;
 };
 
 export async function POST(req: Request) {
@@ -152,6 +153,7 @@ export async function POST(req: Request) {
           subjectAssetIds: Array.isArray(body.subjectAssetIds) ? body.subjectAssetIds.filter((x): x is string => typeof x === 'string') : undefined,
           backgroundAssetIds: Array.isArray(body.backgroundAssetIds) ? body.backgroundAssetIds.filter((x): x is string => typeof x === 'string') : undefined,
           portraitConsent: body.portraitConsent === true,
+          providerId: providerStr(body.providerId),
           onProgress: (step, message) => send('progress', { step, message }),
         });
 
@@ -204,6 +206,11 @@ export async function POST(req: Request) {
 }
 
 const str = (v: unknown): string | undefined => (typeof v === 'string' && v.trim() ? v.trim().slice(0, 64) : undefined);
+const providerStr = (v: unknown): string | undefined => {
+  if (typeof v !== 'string') return undefined;
+  const t = v.trim().slice(0, 200);
+  return t && t !== 'auto' ? t : undefined;
+};
 
 function json(body: unknown, status: number) {
   return new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });

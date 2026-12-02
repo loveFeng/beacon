@@ -13,41 +13,82 @@ import { getSmsProvider } from '@/lib/sms/provider';
 import { encryptKey, decryptKey } from '@/lib/crypto';
 import { channelOf } from '@/lib/publish/capability';
 
-import { checkVendorEndpoint, canUseOverseas, LLM_FUNCTIONS, looksNonChatModel } from '@/lib/constants';
+import { checkVendorEndpoint, canonicalEndpoint, LLM_FUNCTIONS, looksNonChatModel } from '@/lib/constants';
 import { CHATGPT_VENDOR, pingChatgptChannel } from '@/lib/llm/chatgpt/channel';
 import { pingProvider } from '@/lib/llm/connectivity';
+import { discoverEndpointModels } from '@/lib/llm/magpie';
+import {
+  encodeModelChoice,
+  parseModelChoice,
+  parseProviderModels,
+  serializeProviderModels,
+  type ProviderModelEntry,
+} from '@/lib/llm/provider-models';
 import { parseJson } from '@/lib/json';
 
-// F12 模型接入(BYOK)：渠道 CRUD + 连通性测试 + 按功能路由。
-// 合规约束（PRD §10.5 / research-11 §4）：region=overseas 仅限企业版 + 出海场景，生成出口仍过合规检测。
-// 权限：BYOK 关系到租户钱包与合规责任，仅 owner/admin 可改（byok.manage）。
+// 模型接入(BYOK)：渠道 CRUD + 模型发现 + 连通性测试 + 按功能路由。
+// 一条渠道（一个链接 + 一个 Key）下可关联多个模型，按需自由选用。
+// 权限：BYOK 关系到租户钱包，仅 owner/admin 可改（byok.manage）。
 
-// ── 添加 provider（BYOK 渠道）──
+// ── 从端点自动拉取可用模型（兼容 Magpie X-Magpie-Drawers / X-Magpie-Videomakers 与标准 /models）──
+export async function actDiscoverModels(data: {
+  baseUrl: string;
+  apiKey?: string;
+  providerId?: string;
+}): Promise<{ ok: true; models: ProviderModelEntry[] } | { ok: false; error: string }> {
+  const s = await getSession();
+  requireRole(s, 'byok.manage');
+
+  let baseUrl = String(data.baseUrl ?? '').trim();
+  let apiKey = String(data.apiKey ?? '').trim();
+
+  if (data.providerId) {
+    const existing = await prisma.modelProvider.findFirst({
+      where: { id: data.providerId, tenantId: s.tenantId },
+      select: { baseUrl: true, apiKeyEnc: true },
+    });
+    if (!existing) return { ok: false, error: '渠道不存在' };
+    if (!baseUrl) baseUrl = existing.baseUrl;
+    if (!apiKey) apiKey = decryptKey(existing.apiKeyEnc);
+  }
+
+  const normalized = canonicalEndpoint(baseUrl);
+  if (!normalized) {
+    return { ok: false, error: '端点不合法：必须是 http:// 或 https:// 开头、不含用户名密码或查询串的 URL' };
+  }
+
+  return discoverEndpointModels({ baseUrl: normalized, apiKey });
+}
+
+// ── 添加 provider（BYOK 渠道，支持同链接 + 同 Key 关联多个模型）──
 export async function actAddProvider(data: {
   label: string;
   vendor: string;
   baseUrl: string;
   apiKey: string;
   model: string;
+  models?: ProviderModelEntry[];
 }) {
   const s = await getSession();
   requireRole(s, 'byok.manage');
   const label = String(data.label ?? '').trim();
   const apiKey = String(data.apiKey ?? '').trim();
-  const model = String(data.model ?? '').trim();
-  if (!label || !apiKey || !model) {
-    return { ok: false, error: '请填全 名称 / API Key / 模型名' };
-  }
-  // ── 端点锁定（PRD §6 F12-1 验收①③ / §10.5 L3「任意端点永不开放」）──
-  // server action 就是公开 RPC，客户端的下拉框拦不住任何人；白名单必须在这里焊死。
+  const rawModel = String(data.model ?? '').trim();
+  const incomingModels = Array.isArray(data.models) ? data.models : [];
+
   const check = checkVendorEndpoint(String(data.vendor ?? ''), String(data.baseUrl ?? '').trim());
   if (!check.ok) return { ok: false, error: check.error };
   const vendor = check.vendor;
-  // region 由供应商强绑，不接受用户入参——否则海外端点报个 cn 就绕过了下面的 plan 闸
-  const region = vendor.region;
-  if (region === 'overseas' && !canUseOverseas(s.plan)) {
-    return { ok: false, error: '海外模型渠道仅企业版的出海内容场景可用——当前套餐请先选择国内已备案的供应商（DeepSeek/Qwen/Kimi/GLM）' };
+
+  const model = rawModel || incomingModels.find((m) => m.id?.trim())?.id.trim() || '';
+  if (!label || !model) {
+    return { ok: false, error: '请填写渠道名称并至少指定或拉取一个模型' };
   }
+  if (!apiKey && vendor.key !== 'magpie') {
+    return { ok: false, error: '请填写 API Key' };
+  }
+
+  const modelsJson = serializeProviderModels(incomingModels, model);
   // 首个渠道自动设为默认
   const existing = await prisma.modelProvider.count({ where: { tenantId: s.tenantId } });
   await prisma.modelProvider.create({
@@ -55,10 +96,11 @@ export async function actAddProvider(data: {
       tenantId: s.tenantId,
       label,
       vendor: vendor.key,
-      baseUrl: vendor.baseUrl, // 存平台预置值，不存用户提交的字符串
-      apiKeyEnc: encryptKey(apiKey), // 信封加密入库，界面永不回显明文
+      baseUrl: vendor.baseUrl,
+      apiKeyEnc: encryptKey(apiKey || 'magpie-local'), // 信封加密入库，界面永不回显明文
       model,
-      region,
+      models: modelsJson,
+      region: vendor.region,
       status: 'untested',
       isDefault: existing === 0,
     },
@@ -67,19 +109,59 @@ export async function actAddProvider(data: {
   return { ok: true };
 }
 
+// ── 编辑已有渠道（支持修改链接、Key、名称、增删关联模型与切换默认模型）──
+export async function actUpdateProvider(data: {
+  id: string;
+  label?: string;
+  baseUrl?: string;
+  apiKey?: string;
+  model?: string;
+  models?: ProviderModelEntry[];
+}) {
+  const s = await getSession();
+  requireRole(s, 'byok.manage');
+  const existing = await prisma.modelProvider.findFirst({ where: { id: data.id, tenantId: s.tenantId } });
+  if (!existing) return { ok: false, error: '渠道不存在' };
+
+  const label = data.label !== undefined ? data.label.trim() : existing.label;
+  if (!label) return { ok: false, error: '渠道名称不能为空' };
+
+  let nextBaseUrl = existing.baseUrl;
+  if (data.baseUrl !== undefined) {
+    const check = checkVendorEndpoint(existing.vendor, data.baseUrl.trim());
+    if (!check.ok) return { ok: false, error: check.error };
+    nextBaseUrl = check.vendor.baseUrl;
+  }
+
+  const nextEntries = data.models !== undefined
+    ? data.models
+    : parseProviderModels(existing.models, existing.model);
+  const nextModel = (data.model !== undefined ? data.model.trim() : existing.model)
+    || nextEntries[0]?.id?.trim()
+    || '';
+  if (!nextModel) return { ok: false, error: '请至少保留一个模型' };
+
+  const modelsJson = serializeProviderModels(nextEntries, nextModel);
+  const newKey = data.apiKey !== undefined ? data.apiKey.trim() : '';
+  const endpointOrKeyChanged = nextBaseUrl !== existing.baseUrl || newKey.length > 0;
+
+  await prisma.modelProvider.update({
+    where: { id: existing.id },
+    data: {
+      label,
+      baseUrl: nextBaseUrl,
+      ...(newKey ? { apiKeyEnc: encryptKey(newKey) } : {}),
+      model: nextModel,
+      models: modelsJson,
+      ...(endpointOrKeyChanged ? { status: 'untested' } : {}),
+    },
+  });
+  revalidatePath('/settings/keys');
+  return { ok: true };
+}
+
 // ── 连通性测试：用该配置构造最小调用，探测可用性 ──
-//
-// 【为什么不能对图像/视频模型直接判 failed】测试发的是 chat/completions 的 ping。
-// 如果这条渠道填的是即梦（doubao-seedream-*）这类**图像模型**，chat 端点必然报错——
-// 但那说明的是「这个模型不是对话模型」，不是「这个 Key 不能用」。而 status='failed' 会被
-// lib/llm/image.ts 的 resolveImageProvider 与 gateway 的视频解析直接排除（两处都过滤 not:'failed'），
-// 于是用户明明配好了 Key，封面却报「还没有可用的生图渠道」——配了却用不了，还查不出为什么。
-//
-// 所以这里按错误性质分流：**认证类错误**（401/403/invalid api key…）才是真的坏，判 failed；
-// 其它错误（模型不存在、参数不合法…）对非对话模型是预期之内，判 ok 并如实说明「没做出图实测」。
-// 不做真实出图实测是有意的：一次出图要真花钱，点一下「连通性测试」不该扣用户的钱。
-// 'use server' 文件只能导出 async 函数，所以判据放 lib/constants.ts（那里也是端点白名单的家）。
-export async function actTestProvider(id: string) {
+export async function actTestProvider(id: string, modelOverride?: string) {
   const s = await getSession();
   requireRole(s, 'byok.manage');
   const p = await prisma.modelProvider.findFirst({ where: { id, tenantId: s.tenantId } });
@@ -91,53 +173,49 @@ export async function actTestProvider(id: string) {
     return r;
   }
   const routing = parseJson<Record<string, string>>(p.routing, {});
-  // 显式路由到图像/视频，或模型名一看就不是对话模型 → 按「非对话模型」口径判定
-  const nonChat = routing.image === p.id || routing.video === p.id || looksNonChatModel(p.model);
-  // 判定逻辑收在 lib/llm/connectivity.ts（租户设置 / 运维台 / 一键检测三处共用同一份）
+  const targetModel = modelOverride?.trim() || p.model;
+  const allModels = modelOverride?.trim()
+    ? [modelOverride.trim()]
+    : parseProviderModels(p.models, p.model).map((m) => m.id);
+  const hasChatModel = allModels.some((m) => !looksNonChatModel(m));
+  const routedNonChat =
+    parseModelChoice(routing.image).providerId === p.id ||
+    parseModelChoice(routing.video).providerId === p.id;
+  const nonChat = !hasChatModel && (routedNonChat || looksNonChatModel(targetModel));
   const r = await pingProvider({
     label: p.label,
     baseUrl: p.baseUrl,
     apiKey: decryptKey(p.apiKeyEnc),
-    model: p.model,
+    model: targetModel,
+    models: allModels,
     nonChat,
   });
   await prisma.modelProvider.update({ where: { id: p.id }, data: { status: r.status } });
   revalidatePath('/settings/keys');
-  return { ok: r.ok, status: r.status, detail: r.ok && r.detail === '连通正常' ? '' : r.detail };
+  return { ok: r.ok, status: r.status, detail: r.ok && r.detail.startsWith('连通正常') ? r.detail : r.detail };
 }
 
-// ── 按功能路由：把某个功能指到某条渠道 ──
-//
-// 【修的是什么】ModelProvider.routing 此前**全仓只读不写**：设置页显示「图像 → 平台托管默认」，
-// 提示文案还教用户「把某个豆包渠道路由到图像」，但界面上根本没有能路由的地方——是一句做不到的承诺。
-//
-// 存储口径沿用读侧（lib/llm/gateway.ts / image.ts）：渠道自己的 routing JSON 里存 `{fn: 自己的 id}`，
-// 所以指定 fn→P 要做两件事：把 fn 从其它渠道的 routing 里摘掉，再写进 P 的 routing。
-// providerId 传空串 = 取消指定，回落到默认渠道/平台托管。
-export async function actSetRouting(fn: string, providerId: string) {
+// ── 按功能路由：把某个功能指到某条渠道（支持 providerId 或 providerId::modelId）──
+export async function actSetRouting(fn: string, choice: string) {
   const s = await getSession();
   requireRole(s, 'byok.manage');
   if (!(LLM_FUNCTIONS as readonly string[]).includes(fn)) return { ok: false, error: '未知的功能' };
 
   const providers = await prisma.modelProvider.findMany({ where: { tenantId: s.tenantId } });
+  const { providerId, modelId } = parseModelChoice(choice);
   const target = providerId ? providers.find((p) => p.id === providerId) : null;
   if (providerId && !target) return { ok: false, error: '渠道不存在' };
-  // 图像/视频读侧原本只在 doubao 里挑；image 放行 custom，video 放行 custom + gemini
-  // （自定义 OpenAI 兼容端点 / Gemini 3.x 也能理解视频，走 image_url 口径，见 videoPartForVendor）。
-  if (target && fn === 'video' && target.vendor !== 'doubao' && target.vendor !== 'custom' && target.vendor !== 'gemini') {
-    return { ok: false, error: '视频理解只能用「火山引擎 豆包」/「自定义 OpenAI 兼容端点」/「Gemini」渠道' };
-  }
-  if (target && fn === 'image' && target.vendor !== 'doubao' && target.vendor !== 'custom') {
-    return { ok: false, error: '封面生图只能用「火山引擎 豆包」或「自定义 OpenAI 兼容端点」渠道' };
-  }
+
+  const nextValue = target ? encodeModelChoice(target.id, modelId) : '';
 
   await Promise.all(
     providers.map((p) => {
       const routing = parseJson<Record<string, string>>(p.routing, {});
       const shouldHave = target?.id === p.id;
-      const has = routing[fn] === p.id;
-      if (shouldHave === has) return null; // 无变化，不写库
-      if (shouldHave) routing[fn] = p.id;
+      const cur = routing[fn] ?? '';
+      if (shouldHave && cur === nextValue) return null;
+      if (!shouldHave && !cur) return null;
+      if (shouldHave) routing[fn] = nextValue;
       else delete routing[fn];
       return prisma.modelProvider.update({ where: { id: p.id }, data: { routing: JSON.stringify(routing) } });
     }).filter(Boolean) as Promise<unknown>[],

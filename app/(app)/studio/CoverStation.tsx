@@ -13,6 +13,7 @@ import { prepareReferenceImage, downloadImage } from '@/lib/cover/client-image';
 import type { MediaAssetSummary } from '@/lib/media/store';
 import { actSaveLibraryAsset, actDeleteAsset, actDraftCovers, actSetDraftCover, actSaveStylePreset, actDeleteStylePreset, type StylePreset } from './cover-actions';
 import { useI18n } from '@/lib/i18n';
+import type { SelectableModel } from '@/lib/llm/provider-models';
 
 // 封面工位（「标题与封面」tab 顶部）。外部封面工具要用户想四件事：比例、标题、风格、素材；
 // 这里四件事都有默认来源：比例按草稿平台、大字用采纳的标题 / 标题矩阵带入、风格按人设赛道推荐、
@@ -104,6 +105,7 @@ export function CoverStation({
   initialCovers,
   initialCoverAssetId,
   initialStylePresets,
+  models = [],
 }: {
   draftId?: string;
   platform?: string;
@@ -125,6 +127,7 @@ export function CoverStation({
   /** 封面大字 / 副字：由父容器持有（标题矩阵的「作封面大字」要写进来） */
   coverText: CoverText;
   onCoverTextChange: (t: CoverText) => void;
+  models?: SelectableModel[];
 }) {
   const { lang } = useI18n();
   const [specKey, setSpecKey] = useState(specForPlatform(platform).key);
@@ -147,6 +150,7 @@ export function CoverStation({
   const [refErr, setRefErr] = useState('');
   const [showMore, setShowMore] = useState(false);
   const [showAllStyles, setShowAllStyles] = useState(false);
+  const [modelId, setModelId] = useState('auto');
   const [phase, setPhase] = useState<Phase>({ kind: 'idle' });
   const [result, setResult] = useState<DoneEvent | null>(null);
   const [remaining, setRemaining] = useState(quota.remaining);
@@ -221,8 +225,10 @@ export function CoverStation({
   const slots = plannedImages + (needsDerive ? 1 : 0);
   const running = phase.kind === 'running';
   const topStyles = ranked.slice(0, 6);
+  const hasExplicitModel = modelId !== 'auto' && models.some((m) => m.id === modelId);
+  const imageReady = quota.configured || hasExplicitModel;
   const canGenerate =
-    !!draftId && quota.configured && !running && (mainTitle.trim().length > 0 || hasContent || textless) && (!hasRefs || consent);
+    !!draftId && imageReady && !running && (mainTitle.trim().length > 0 || hasContent || textless) && (!hasRefs || consent);
 
   async function pick(files: FileList | null, kind: 'subject' | 'background') {
     setRefErr('');
@@ -334,6 +340,7 @@ export function CoverStation({
         return k === 'background' || k === 'brand';
       }),
       portraitConsent: hasRefs ? consent : false,
+      providerId: modelId && modelId !== 'auto' ? modelId : undefined,
     };
     setPhase({ kind: 'running', hint: lang === 'en' ? 'Submitting…' : '正在提交…', secs: 0 });
     const started = Date.now();
@@ -622,6 +629,23 @@ export function CoverStation({
 
       {/* 生成 */}
       <div className="row wrap" style={{ gap: 10, alignItems: 'center' }}>
+        {models.length > 0 && (
+          <select
+            className="select"
+            style={{ maxWidth: 195, fontSize: 12 }}
+            value={modelId}
+            onChange={(e) => setModelId(e.target.value)}
+            disabled={running}
+            title={lang === 'en' ? 'Choose image model for cover' : '选择生图模型'}
+          >
+            {models.map((m) => (
+              <option key={m.id} value={m.id}>
+                {m.model ? `${m.label} · ${m.model}` : m.label}
+                {m.modelKind === 'image' ? (lang === 'en' ? ' [Image]' : ' [生图]') : ''}
+              </option>
+            ))}
+          </select>
+        )}
         <button
           className="btn btn-primary"
           onClick={() => generate()}
@@ -629,7 +653,7 @@ export function CoverStation({
           title={
             !draftId
               ? (lang === 'en' ? 'Select a draft on the left first' : '先在左侧选中一份草稿')
-              : !quota.configured
+              : !imageReady
                 ? (lang === 'en' ? 'No image generation channel available' : '还没有可用的生图渠道')
                 : hasRefs && !consent
                   ? (lang === 'en' ? 'Check consent agreement before generating with reference images' : '上传了照片就需要先勾选同意确认')
@@ -638,23 +662,23 @@ export function CoverStation({
         >
           <Icon.sparkles size={14} /> {running ? (lang === 'en' ? 'Generating…' : '生成中…') : (lang === 'en' ? 'Generate Cover' : '生成封面')}
         </button>
-        {quota.configured ? (
+        {imageReady ? (
           <span className="small muted">
             {lang === 'en'
-              ? `Generating ${plannedImages} images${pairedSquare ? ` (${plannedImages - 1} main + 1 1:1 sub-cover)` : ''} · Approx. ${slots} AI quota${needsDerive ? ' (incl. 1 copy extraction)' : ''} · ${remaining} remaining today`
-              : `本次出 ${plannedImages} 张${pairedSquare ? `（${plannedImages - 1} 张主图 + 1 张 1:1 次图）` : ''} · 约占 ${slots} 个 AI 名额${needsDerive ? '（含提炼文案 1 次）' : ''} · 今日还能出 ${remaining} 张`}
+              ? `Generating ${plannedImages} images${pairedSquare ? ` (${plannedImages - 1} main + 1 1:1 sub-cover)` : ''} · Approx. ${slots} AI quota${needsDerive ? ' (incl. 1 copy extraction)' : ''}${quota.configured ? ` · ${remaining} remaining today` : ''}`
+              : `本次出 ${plannedImages} 张${pairedSquare ? `（${plannedImages - 1} 张主图 + 1 张 1:1 次图）` : ''} · 约占 ${slots} 个 AI 名额${needsDerive ? '（含提炼文案 1 次）' : ''}${quota.configured ? ` · 今日还能出 ${remaining} 张` : ''}`}
           </span>
         ) : (
           <span className="small muted">
             {lang === 'en' ? (
               <>
                 No image generation channel available — go to{' '}
-                <Link href="/settings/keys" style={{ textDecoration: 'underline' }}>Connections & Keys</Link> to add Volcengine Doubao.
+                <Link href="/settings/keys" style={{ textDecoration: 'underline' }}>Connections & Keys</Link> to add an image channel or pick a model above.
               </>
             ) : (
               <>
                 还没有可用的生图渠道——到{' '}
-                <Link href="/settings/keys" style={{ textDecoration: 'underline' }}>接入与密钥</Link> 加一个「火山引擎 豆包」渠道，封面就能用它出图（不用另配 Key）。
+                <Link href="/settings/keys" style={{ textDecoration: 'underline' }}>接入与密钥</Link> 配置渠道或在上方选择生图模型。
               </>
             )}
           </span>

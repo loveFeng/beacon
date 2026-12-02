@@ -72,6 +72,7 @@ export async function POST(req: Request) {
           rivalName: input.rivalName,
           note: input.note,
           fps: input.fps,
+          providerId: input.providerId,
         });
         send(r.ok ? 'done' : 'failed', r);
         if (r.ok) log.info('视频拆解完成', { workspaceId: s.workspaceId, id: r.id, channel: r.channel });
@@ -112,6 +113,7 @@ type ParsedInput = {
   originUrl?: string | null;
   rivalName?: string | null;
   fps?: number;
+  providerId?: string;
 };
 
 /**
@@ -135,6 +137,7 @@ async function parseInput(req: Request): Promise<ParsedInput | { error: string }
     if (!(file instanceof File)) return { error: '没有收到视频文件' };
     const built = inlineSource(new Uint8Array(await file.arrayBuffer()), file.type);
     if (!built.ok) return { error: built.error };
+    const rawProviderId = str(form.get('providerId'));
     return {
       source: built.source,
       mode: str(form.get('mode')) === 'self' ? 'self' : 'rival',
@@ -143,6 +146,7 @@ async function parseInput(req: Request): Promise<ParsedInput | { error: string }
       originUrl: str(form.get('originUrl')) || null,
       rivalName: str(form.get('rivalName')) || null,
       fps: num(form.get('fps')),
+      providerId: rawProviderId && rawProviderId !== 'auto' ? rawProviderId : undefined,
     };
   }
 
@@ -151,6 +155,7 @@ async function parseInput(req: Request): Promise<ParsedInput | { error: string }
   if (!url) return { error: '请提供视频直链，或上传本地文件' };
   const check = checkVideoUrl(url);
   if (!check.ok) return { error: check.error };
+  const rawProviderId = typeof body.providerId === 'string' ? body.providerId.trim().slice(0, 200) : '';
   return {
     source: { kind: 'url', url },
     mode: body.mode === 'self' ? 'self' : 'rival',
@@ -159,6 +164,7 @@ async function parseInput(req: Request): Promise<ParsedInput | { error: string }
     originUrl: body.originUrl ? String(body.originUrl).slice(0, 500) : null,
     rivalName: body.rivalName ? String(body.rivalName).slice(0, 80) : null,
     fps: typeof body.fps === 'number' ? body.fps : undefined,
+    providerId: rawProviderId && rawProviderId !== 'auto' ? rawProviderId : undefined,
   };
 }
 

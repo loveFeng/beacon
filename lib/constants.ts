@@ -256,37 +256,34 @@ export const LLM_FUNCTIONS = ['scoring', 'generation', 'advisor', 'compliance', 
 // 否则 lib/llm/image.ts 与 gateway.ts 的解析会把这条渠道排除掉（两处都过滤 status not:'failed'），
 // 用户就会遇到「明明配了却说没有可用渠道」。
 export function looksNonChatModel(model: string): boolean {
-  return /seedream|seededit|seedance|image|vision-?gen|即梦|-i2v|-t2v/i.test(model ?? '');
+  return /seedream|seededit|seedance|dall-e|gpt-image|imagen|flux|midjourney|banana|image|vision-?gen|即梦|-i2v|-t2v/i.test(model ?? '');
 }
 
 /** 认证类错误：只有这一类才说明 Key 本身有问题。 */
 export const AUTH_ERROR_RE = /\b(401|403)\b|invalid[_ ]?api[_ ]?key|unauthorized|authentication|api key|鉴权|未授权|无效的?\s*key/i;
 export type LlmFunction = (typeof LLM_FUNCTIONS)[number];
 
-// ───────────── F12-1 BYOK 供应商白名单 + 端点锁定 ─────────────
-// PRD §6 F12-1 验收①③ / §10.5-④ / §9.4-7 / §13-18 红线：
-// 供应商只能从白名单选，base_url 由平台预置且不可改，**任意自定义端点（L3）永不开放**
-// ——任意端点 = 变相境外 API 中转 + 租户内容（人设卡/记忆含个人信息）出境，2026 有立案处罚先例。
-//
-// 这张表是唯一事实来源：服务端校验（settings/actions.ts）与表单下拉（ProviderForm.tsx）读同一份。
-// 别在客户端另开一份——两份必然漂移，而漂移的那份恰好是能被绕过的那份。
+// ───────────── BYOK 供应商预设 + 自由端点配置 ─────────────
+// 支持任何 OpenAI 兼容接口（http:// 或 https://），不锁死官方端点，也不做合规区域拦截。
+// 一条链接 + 一个 Key 可以关联多个模型，按需在各功能里自由选择。
 
 export type LlmRegion = 'cn' | 'overseas';
 
 export type LlmVendor = {
   key: string;
   name: string;
-  baseUrl: string; // 平台预置端点，唯一允许值（customEndpoint=true 时为空，由用户填）
-  model: string; // 默认模型名（模型名白名单是 F12-1 验收④，尚未实现）
-  region: LlmRegion; // 由供应商强绑，不由用户自选
-  /** 自定义端点：允许用户填任意 https 端点（私有化/本地自建、OpenAI 兼容中转）。
-   *  仍过 canonicalEndpoint 形状校验（https、无 userinfo、无 query/hash），挡 SSRF 与 userinfo 陷阱。
-   *  region 固定 cn（国内已备案口径）——要出海请用海外白名单供应商。 */
+  baseUrl: string; // 预置默认端点（可由用户在表单中自由修改）
+  model: string; // 预置默认模型名
+  region: LlmRegion;
+  /** 允许空预设（用户自填端点与模型，如 magpie / custom） */
   customEndpoint?: boolean;
 };
 
 export const LLM_VENDORS: Record<string, LlmVendor> = {
-  // 🇨🇳 国内已备案 / 头部大模型
+  // 🪄 Magpie 聚合网关（桌面代理 / 本地及局域网聚合端点，支持 /models 自动发现与绘图/视频能力）
+  magpie: { key: 'magpie', name: 'Magpie 网关（本地 / 代理）', baseUrl: 'http://127.0.0.1:3425/v1', model: '', region: 'cn', customEndpoint: true },
+
+  // 🇨🇳 国内主流大模型
   deepseek: { key: 'deepseek', name: 'DeepSeek 深度求索', baseUrl: 'https://api.deepseek.com', model: 'deepseek-chat', region: 'cn' },
   qwen: { key: 'qwen', name: '通义千问 Qwen', baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1', model: 'qwen-plus', region: 'cn' },
   kimi: { key: 'kimi', name: 'Kimi 月之暗面', baseUrl: 'https://api.moonshot.cn/v1', model: 'moonshot-v1-8k', region: 'cn' },
@@ -310,69 +307,53 @@ export const LLM_VENDORS: Record<string, LlmVendor> = {
   together: { key: 'together', name: 'Together AI 云算力托管', baseUrl: 'https://api.together.xyz/v1', model: 'meta-llama/Llama-3.3-70B-Instruct-Turbo', region: 'overseas' },
   deepinfra: { key: 'deepinfra', name: 'DeepInfra 高性能开源模型', baseUrl: 'https://api.deepinfra.com/v1/openai', model: 'Qwen/Qwen2.5-72B-Instruct', region: 'overseas' },
 
-  // 🛠 自定义 OpenAI 兼容端点（私有化/本地自建、已备案中转）。
-  //   base_url 由用户填；仍过形状校验（https、无 userinfo、无 query/hash）挡 SSRF。
-  //   region 固定 cn（国内已备案）——海外请走上面的海外白名单供应商。
+  // 🛠 自定义 OpenAI 兼容端点（私有化/本地自建、代理中转）
   custom: { key: 'custom', name: '自定义 OpenAI 兼容端点', baseUrl: '', model: '', region: 'cn', customEndpoint: true },
 };
 
-// 下拉顺序：国内已备案在前，海外在后
+// 下拉顺序：Magpie 与预设供应商
 export const LLM_VENDOR_KEYS = Object.keys(LLM_VENDORS);
 
 export function llmVendor(key: string): LlmVendor | null {
   return Object.prototype.hasOwnProperty.call(LLM_VENDORS, key) ? LLM_VENDORS[key] : null;
 }
 
-// 海外端点（L2）门槛：企业版 + 出海工作区（PRD §10.5-③，V2 能力）
+// 兼容保留导出：不再按套餐拦截海外模型或自定义接口
 export const OVERSEAS_MIN_PLAN = 'enterprise';
-export function canUseOverseas(plan: string): boolean {
-  return plan === OVERSEAS_MIN_PLAN;
+export function canUseOverseas(_plan?: string): boolean {
+  return true;
 }
 
-// 端点归一化。**必须解析后逐字段比对，绝不能用 startsWith/includes**——那是经典绕过：
-//   https://api.deepseek.com.evil.com  ← 后缀域名，startsWith 直接放行
-//   https://api.deepseek.com@evil.com  ← userinfo 陷阱，真实 host 是 evil.com
-// 返回 null = 连形状都不合法，直接拒。
-function canonicalEndpoint(raw: string): string | null {
+// 端点形状归一化：支持 http:// 与 https://（方便 localhost / 127.0.0.1 / 局域网代理 / 中转），
+// 仍然拦截 file:/javascript:、userinfo、query/hash 等明显畸形 URL。
+export function canonicalEndpoint(raw: string): string | null {
   let u: URL;
   try {
-    u = new URL(raw);
+    u = new URL(raw.trim());
   } catch {
     return null;
   }
-  if (u.protocol !== 'https:') return null; // 明文 http 与 file:/javascript: 一律拒
-  if (u.username || u.password) return null; // userinfo 陷阱
-  if (u.search || u.hash) return null; // 查询串/锚点不属于 base_url
-  // u.host 含非默认端口；hostname 已由 URL 归一为小写 + punycode；pathname 已归一掉 ../
-  // 末尾斜杠归一（/v1/ === /v1）；路径**大小写敏感**（/V1 ≠ /v1，路径本就区分大小写）
-  return `https://${u.host}${u.pathname.replace(/\/+$/, '')}`;
+  if (u.protocol !== 'https:' && u.protocol !== 'http:') return null;
+  if (u.username || u.password) return null;
+  if (u.search || u.hash) return null;
+  return `${u.protocol}//${u.host}${u.pathname.replace(/\/+$/, '')}`;
 }
 
 export type EndpointCheck = { ok: true; vendor: LlmVendor } | { ok: false; error: string };
 
-// 校验「vendor + baseUrl」是否命中白名单。校验通过后**一律用 vendor.baseUrl 入库**，
-// 不存用户提交的字符串——库里永远不该出现用户可控的端点。
-// 例外：customEndpoint=true 的供应商（custom）允许用户填任意 https 端点，
-// 此时存 canonicalEndpoint 归一后的值（仍挡 userinfo/query/hash/http 等形状攻击）。
+// 校验「vendor + baseUrl」：放开任何厂商使用自定义代理/本地链接（不再锁死预置地址），
+// 仅做基础 URL 合法性校验，返回规范化后的 baseUrl。
 export function checkVendorEndpoint(vendorKey: string, baseUrl: string): EndpointCheck {
   const v = llmVendor(vendorKey);
   if (!v) {
-    return { ok: false, error: '该供应商不在白名单内。平台只支持从白名单中选择供应商，不开放自定义端点（PRD §10.5 L3）' };
+    return { ok: false, error: '不支持的供应商类型，请从列表选择或使用自定义端点' };
   }
-  const got = canonicalEndpoint(baseUrl);
-  if (v.customEndpoint) {
-    // 自定义端点：只过形状校验（https、无 userinfo、无 query/hash），不与预置值比对。
-    if (got === null) {
-      return { ok: false, error: '端点不合法：必须是 https:// 开头、不含用户名密码或查询串的 URL（PRD §6 F12-1）' };
-    }
-    return { ok: true, vendor: { ...v, baseUrl: got } };
+  const candidate = baseUrl.trim() || v.baseUrl;
+  const got = canonicalEndpoint(candidate);
+  if (got === null) {
+    return { ok: false, error: '端点不合法：必须是 http:// 或 https:// 开头、不含用户名密码或查询串的 URL' };
   }
-  // 固定供应商：形状不合法或与预置值不符，统一报「白名单」口径（与历史测试一致）。
-  const want = canonicalEndpoint(v.baseUrl);
-  if (got === null || want === null || got !== want) {
-    return { ok: false, error: `端点不在白名单内：${v.name} 的 base_url 由平台锁定为 ${v.baseUrl}，不可修改（PRD §6 F12-1）` };
-  }
-  return { ok: true, vendor: v };
+  return { ok: true, vendor: { ...v, baseUrl: got } };
 }
 
 // ── 发票 / 客服渠道 ─────────────────────────────────────────────
